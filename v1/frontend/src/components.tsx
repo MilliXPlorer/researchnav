@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useId,
   useRef,
   useState,
   type CSSProperties,
@@ -286,6 +287,7 @@ export function Pagination({
   meta,
   onPage,
   noun = "records",
+  showGoToPage = false,
 }: {
   meta: {
     current_page: number;
@@ -297,12 +299,16 @@ export function Pagination({
   };
   onPage: (page: number) => void;
   noun?: string;
+  showGoToPage?: boolean;
 }) {
   const { current_page: page, last_page: lastPage } = meta;
   const pages = paginationItems(page, lastPage);
 
   return (
-    <nav className="admin-pagination" aria-label="Pagination">
+    <nav
+      className={`admin-pagination${showGoToPage ? " has-go-to-page" : ""}`}
+      aria-label="Pagination"
+    >
       <span className="pagination-summary">
         Showing {(meta.from ?? 0).toLocaleString()}–
         {(meta.to ?? 0).toLocaleString()} of {meta.total.toLocaleString()}{" "}
@@ -348,7 +354,141 @@ export function Pagination({
       >
         Next →
       </Button>
+      {showGoToPage && lastPage > 1 && (
+        <GoToPageControl
+          key={`${page}-${lastPage}-${meta.per_page}-${meta.total}`}
+          page={page}
+          lastPage={lastPage}
+          onPage={onPage}
+        />
+      )}
     </nav>
+  );
+}
+
+function GoToPageControl({
+  page,
+  lastPage,
+  onPage,
+}: {
+  page: number;
+  lastPage: number;
+  onPage: (page: number) => void;
+}) {
+  const [draft, setDraft] = useState("");
+  const [error, setError] = useState("");
+  const errorId = useId();
+
+  function navigate() {
+    if (!/^\d+$/.test(draft)) {
+      setError(`Enter a whole number from 1 to ${lastPage}.`);
+      return;
+    }
+    const nextPage = Number(draft);
+    if (nextPage < 1 || nextPage > lastPage) {
+      setError(`Enter a whole number from 1 to ${lastPage}.`);
+      return;
+    }
+    setError("");
+    setDraft("");
+    if (nextPage !== page) onPage(nextPage);
+  }
+
+  return (
+    <label className={error ? "pagination-go-to has-error" : "pagination-go-to"}>
+      <span>Go to page</span>
+      <input
+        type="text"
+        inputMode="numeric"
+        value={draft}
+        placeholder={`1–${lastPage}`}
+        aria-invalid={Boolean(error)}
+        aria-describedby={error ? errorId : undefined}
+        onChange={(event) => {
+          setDraft(event.target.value);
+          if (error) setError("");
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter") return;
+          event.preventDefault();
+          navigate();
+        }}
+      />
+      {error && (
+        <small id={errorId} role="alert">
+          {error}
+        </small>
+      )}
+    </label>
+  );
+}
+
+export function ResultsPerPage({
+  value,
+  onChange,
+  max = 100,
+}: {
+  value: number;
+  onChange: (value: number) => void;
+  max?: number;
+}) {
+  const [draft, setDraft] = useState(value === 10 ? "" : String(value));
+  const [error, setError] = useState("");
+  const errorId = useId();
+
+  function apply() {
+    if (draft === "") {
+      setError("");
+      if (value !== 10) onChange(10);
+      return true;
+    }
+    if (!/^\d+$/.test(draft)) {
+      setError(`Enter a whole number from 1 to ${max}.`);
+      return false;
+    }
+    const next = Number(draft);
+    if (next < 1 || next > max) {
+      setError(`Enter a whole number from 1 to ${max}.`);
+      return false;
+    }
+    setError("");
+    if (next !== value) onChange(next);
+    return true;
+  }
+
+  return (
+    <label
+      className={
+        error
+          ? "results-per-page-control has-error"
+          : "results-per-page-control"
+      }
+    >
+      <span>Results per page</span>
+      <input
+        type="text"
+        inputMode="numeric"
+        placeholder="10 (default)"
+        value={draft}
+        aria-invalid={Boolean(error)}
+        aria-describedby={error ? errorId : undefined}
+        onChange={(event) => {
+          setDraft(event.target.value);
+          if (error) setError("");
+        }}
+        onBlur={apply}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter") return;
+          event.preventDefault();
+          apply();
+        }}
+      />
+      {error && (
+        <small id={errorId} role="alert">
+          {error}
+        </small>
+      )}
+    </label>
   );
 }
 

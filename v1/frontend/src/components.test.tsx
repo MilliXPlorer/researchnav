@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import {
   Pagination,
+  ResultsPerPage,
   SimilarityBadge,
   SimilarityRing,
   SortableHeader,
@@ -9,6 +10,55 @@ import {
   ToastNotification,
 } from "./components";
 import { sortRows } from "./useClientSorting";
+
+describe("ResultsPerPage", () => {
+  it("applies valid values only on Enter or blur", () => {
+    const onChange = vi.fn();
+    render(<ResultsPerPage value={10} onChange={onChange} />);
+    const input = screen.getByRole("textbox", { name: "Results per page" });
+    expect(input).toHaveAttribute("placeholder", "10 (default)");
+    expect(input).toHaveValue("");
+    fireEvent.change(input, { target: { value: "20" } });
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onChange).toHaveBeenCalledWith(20);
+  });
+
+  it("restores the default page size when cleared", () => {
+    const onChange = vi.fn();
+    render(<ResultsPerPage value={20} onChange={onChange} />);
+    const input = screen.getByRole("textbox", { name: "Results per page" });
+    expect(input).toHaveValue("20");
+    fireEvent.change(input, { target: { value: "" } });
+    fireEvent.blur(input);
+    expect(onChange).toHaveBeenCalledWith(10);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it.each(["0", "-1", "1.5", "abc", "101"])(
+    "rejects invalid value %s",
+    (value) => {
+      const onChange = vi.fn();
+      render(<ResultsPerPage value={10} onChange={onChange} />);
+      const input = screen.getByRole("textbox", {
+        name: "Results per page",
+      });
+      fireEvent.change(input, { target: { value } });
+      fireEvent.blur(input);
+      expect(onChange).not.toHaveBeenCalled();
+      const alert = screen.getByRole("alert");
+      expect(input).toHaveValue(value);
+      expect(input).toHaveAttribute("aria-invalid", "true");
+      expect(input).toHaveAttribute("aria-describedby", alert.id);
+      expect(alert).toHaveTextContent(
+        "Enter a whole number from 1 to 100.",
+      );
+
+      fireEvent.change(input, { target: { value: "25" } });
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    },
+  );
+});
 
 describe("SimilarityRing", () => {
   it.each(["low", "moderate", "high"] as const)(
@@ -275,5 +325,80 @@ describe("Pagination", () => {
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     expect(onPage).toHaveBeenNthCalledWith(1, 2);
     expect(onPage).toHaveBeenNthCalledWith(2, 4);
+  });
+
+  it("navigates from the compact Go to page input and clears it", () => {
+    const onPage = vi.fn();
+    render(
+      <Pagination meta={meta(1, 51, 509)} onPage={onPage} showGoToPage />,
+    );
+    const input = screen.getByRole("textbox", { name: "Go to page" });
+
+    expect(input).toHaveAttribute("placeholder", "1–51");
+    fireEvent.change(input, { target: { value: "26" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(onPage).toHaveBeenCalledWith(26);
+    expect(input).toHaveValue("");
+  });
+
+  it.each(["0", "-1", "1.5", "abc", "52"])(
+    "rejects invalid Go to page value %s",
+    (value) => {
+      const onPage = vi.fn();
+      render(
+        <Pagination meta={meta(1, 51, 509)} onPage={onPage} showGoToPage />,
+      );
+      const input = screen.getByRole("textbox", { name: "Go to page" });
+
+      fireEvent.change(input, { target: { value } });
+      fireEvent.keyDown(input, { key: "Enter" });
+
+      expect(onPage).not.toHaveBeenCalled();
+      expect(input).toHaveAttribute("aria-invalid", "true");
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Enter a whole number from 1 to 51.",
+      );
+    },
+  );
+
+  it("does not navigate to the current page", () => {
+    const onPage = vi.fn();
+    render(<Pagination meta={meta(3, 10)} onPage={onPage} showGoToPage />);
+    const input = screen.getByRole("textbox", { name: "Go to page" });
+
+    fireEvent.change(input, { target: { value: "3" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(onPage).not.toHaveBeenCalled();
+    expect(input).toHaveValue("");
+  });
+
+  it("resets Go to page when pagination context changes", () => {
+    const onPage = vi.fn();
+    const { rerender } = render(
+      <Pagination meta={meta(3, 10)} onPage={onPage} showGoToPage />,
+    );
+    const input = screen.getByRole("textbox", { name: "Go to page" });
+    fireEvent.change(input, { target: { value: "8" } });
+
+    rerender(
+      <Pagination
+        meta={{ ...meta(1, 5), per_page: 30 }}
+        onPage={onPage}
+        showGoToPage
+      />,
+    );
+
+    const updatedInput = screen.getByRole("textbox", { name: "Go to page" });
+    expect(updatedInput).toHaveValue("");
+    expect(updatedInput).toHaveAttribute("placeholder", "1–5");
+  });
+
+  it("hides Go to page for a single-page dataset", () => {
+    render(<Pagination meta={meta(1, 1, 10)} onPage={vi.fn()} showGoToPage />);
+    expect(
+      screen.queryByRole("textbox", { name: "Go to page" }),
+    ).not.toBeInTheDocument();
   });
 });

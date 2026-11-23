@@ -411,7 +411,7 @@ export interface OfficeRepositoryListInput {
   sort?: "title" | "publication_year" | "updated_at" | "archive_status";
   direction?: "asc" | "desc";
   page?: number;
-  per_page?: 10 | 25 | 50 | 100;
+  per_page?: number;
 }
 
 /** The only metadata fields accepted by the office repository update route. */
@@ -1631,7 +1631,7 @@ export function listAdminUsers(
     role?: AdminRole;
     access_status?: AccessStatus;
     page?: number;
-    per_page?: 10 | 25 | 50 | 100;
+    per_page?: number;
     sort?:
       | "last_name"
       | "email"
@@ -1983,6 +1983,7 @@ export type PublicResearchFilters = {
   yearFrom?: string | number;
   yearTo?: string | number;
   perPage?: number;
+  page?: number;
 };
 
 export async function searchPublicResearch(
@@ -2027,7 +2028,7 @@ export async function searchPublicResearch(
 }
 
 export async function searchArchivedRoleRepository(
-  filters: Pick<PublicResearchFilters, "q" | "year" | "perPage"> = {},
+  filters: Pick<PublicResearchFilters, "q" | "year" | "perPage" | "page"> = {},
   fetcher: ApiFetch = globalThis.fetch,
   signal?: AbortSignal,
 ): Promise<LaravelPaginatedResponse<ResearchRecord> & { years: number[] }> {
@@ -2038,48 +2039,19 @@ export async function searchArchivedRoleRepository(
     params.set("year", String(filters.year));
   }
   params.set("per_page", String(filters.perPage ?? 25));
-
-  let next: string | null = `/api/archived-repository?${params.toString()}`;
-  const data: ResearchRecord[] = [];
-  let years: number[] = [];
-  let links: LaravelPaginationLinks | undefined;
-  let meta: LaravelPaginationMeta | undefined;
-  for (let page = 0; next && page < 100; page += 1) {
-    const response = await apiRequest<{
-      data?: PublicResearchResource[];
-      links?: LaravelPaginationLinks;
-      meta?: LaravelPaginationMeta;
-      filters?: { years?: number[] };
-    }>(next, { signal }, fetcher);
-    data.push(...(response.data ?? []).map(toResearchRecord));
-    years = response.filters?.years ?? years;
-    links = response.links;
-    meta = response.meta;
-    next = normalizeNextPath(response.links?.next ?? null);
-  }
-  const fallbackMeta: LaravelPaginationMeta = {
-    current_page: 1,
-    from: data.length > 0 ? 1 : null,
-    last_page: 1,
-    links: [],
-    path: "/api/archived-repository",
-    per_page: filters.perPage ?? 25,
-    to: data.length > 0 ? data.length : null,
-    total: data.length,
-  };
+  params.set("page", String(filters.page ?? 1));
+  const response = await apiRequest<{
+    data?: PublicResearchResource[];
+    links: LaravelPaginationLinks;
+    meta: LaravelPaginationMeta;
+    filters?: { years?: number[] };
+  }>(`/api/archived-repository?${params.toString()}`, { signal }, fetcher);
 
   return {
-    data,
-    links: links ?? { first: null, last: null, prev: null, next: null },
-    meta: meta
-      ? {
-          ...meta,
-          from: data.length ? 1 : null,
-          to: data.length || null,
-          total: data.length,
-        }
-      : fallbackMeta,
-    years,
+    data: (response.data ?? []).map(toResearchRecord),
+    links: response.links,
+    meta: response.meta,
+    years: response.filters?.years ?? [],
   };
 }
 
@@ -3818,7 +3790,7 @@ export interface CoordinatorRepositoryListInput {
     | "updated_at";
   direction?: "asc" | "desc";
   page?: number;
-  per_page?: 10 | 25 | 50 | 100;
+  per_page?: number;
 }
 
 export function listCoordinatorRepository(

@@ -19,6 +19,7 @@ class PublicRepositorySimilarityRequest extends FormRequest
         return [
             'q' => ['required', 'string', 'min:2', 'max:200'],
             'page' => ['sometimes', 'integer', 'min:1'],
+            'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
             'year_from' => ['sometimes', 'integer', 'between:1901,2155'],
             'year_to' => ['sometimes', 'integer', 'between:1901,2155'],
             'institute' => ['sometimes', 'string', 'max:255'],
@@ -45,7 +46,7 @@ class PublicRepositorySimilarityRequest extends FormRequest
                 return;
             }
 
-            $allowed = ['q', 'page', 'year_from', 'year_to', 'institute', 'sdg_ids', 'sort'];
+            $allowed = ['q', 'page', 'per_page', 'year_from', 'year_to', 'institute', 'sdg_ids', 'sort'];
             if (! $body instanceof \stdClass || array_diff(array_keys(get_object_vars($body)), $allowed) !== []) {
                 $validator->errors()->add('body', 'The request body contains unsupported fields.');
             }

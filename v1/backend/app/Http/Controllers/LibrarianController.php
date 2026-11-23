@@ -168,7 +168,7 @@ class LibrarianController extends DomainController
 
         return response()
             ->json([
-                'data' => $query->paginate(25)->appends($request->query()),
+                'data' => $query->paginate((int) ($input['per_page'] ?? 10))->appends($request->query()),
                 'filters' => ['years' => $years],
                 'schema_version' => 1,
             ])

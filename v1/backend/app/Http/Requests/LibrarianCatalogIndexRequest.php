@@ -21,6 +21,7 @@ class LibrarianCatalogIndexRequest extends FormRequest
             'sort' => ['nullable', 'string', Rule::in(['title', 'submission_status', 'archive_status', 'visibility', 'publication_year', 'updated_at'])],
             'direction' => ['nullable', 'string', Rule::in(['asc', 'desc'])],
             'page' => ['nullable', 'integer', 'min:1'],
+            'per_page' => ['nullable', 'integer', 'min:1', 'max:100'],
         ];
     }
 }

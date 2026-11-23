@@ -48,7 +48,7 @@ describe("librarian dashboard layout CSS", () => {
 
   it("uses a responsive read-only repository list surface", () => {
     expect(styles).toMatch(
-      /\.librarian-repository-filters\s*\{[^}]*grid-template-columns:\s*minmax\(240px, 1\.5fr\) minmax\(180px, 0\.75fr\)/s,
+      /\.repository-toolbar\s*\{[^}]*grid-template-columns:\s*minmax\(260px, 1\.5fr\)/s,
     );
     expect(styles).toMatch(
       /\.librarian-repository-table-wrap\s*\{[^}]*overflow-x:\s*auto/s,

@@ -30,7 +30,9 @@ class PublicRepositorySimilarityService
         $candidateSnapshots = $this->candidateSnapshots($candidates);
 
         if ($candidates->isEmpty()) {
-            return new LengthAwarePaginator([], 0, 10, $page, ['path' => request()->url(), 'pageName' => 'page']);
+            $perPage = (int) ($filters['per_page'] ?? 10);
+
+            return new LengthAwarePaginator([], 0, $perPage, $page, ['path' => request()->url(), 'pageName' => 'page']);
         }
 
         $results = $this->process->runQuery($query, $candidates);
@@ -82,13 +84,14 @@ class PublicRepositorySimilarityService
         }
 
         $total = count($mapped);
-        $lastPage = max(1, (int) ceil($total / 10));
+        $perPage = (int) ($filters['per_page'] ?? 10);
+        $lastPage = max(1, (int) ceil($total / $perPage));
         $page = min($page, $lastPage);
 
         return new LengthAwarePaginator(
-            array_slice($mapped, ($page - 1) * 10, 10),
+            array_slice($mapped, ($page - 1) * $perPage, $perPage),
             $total,
-            10,
+            $perPage,
             $page,
             ['path' => request()->url(), 'pageName' => 'page'],
         );

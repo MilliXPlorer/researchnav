@@ -21,7 +21,14 @@ class PublicRepositorySimilarityTest extends TestCase
     {
         config()->set('researchnav.similarity.fasttext_model_path', '');
         config()->set('researchnav.similarity.python_binary', 'python');
-        Storage::fake('researchnav_private');
+        $disk = 'researchnav-private-similarity-'.bin2hex(random_bytes(16));
+        Storage::fake($disk);
+        config()->set('filesystems.disks.researchnav_private', [
+            'driver' => 'local',
+            'root' => storage_path('framework/testing/disks/'.$disk),
+            'throw' => true,
+            'visibility' => 'private',
+        ]);
         $exact = $this->archivedPublic('Climate Water');
         $file = DocumentFile::query()->create([
             'research_document_id' => $exact->id,
@@ -252,18 +259,18 @@ class PublicRepositorySimilarityTest extends TestCase
             }
         });
 
-        $response = $this->postJson('/api/repository/similarity', ['q' => 'Education', 'page' => 2]);
+        $response = $this->postJson('/api/repository/similarity', ['q' => 'Education', 'page' => 2, 'per_page' => 20]);
 
         $response->assertOk()
-            ->assertJsonCount(10, 'data')
+            ->assertJsonCount(5, 'data')
             ->assertJsonPath('meta.current_page', 2)
-            ->assertJsonPath('meta.per_page', 10)
-            ->assertJsonPath('meta.last_page', 3)
+            ->assertJsonPath('meta.per_page', 20)
+            ->assertJsonPath('meta.last_page', 2)
             ->assertJsonPath('meta.total', 25)
-            ->assertJsonPath('meta.from', 11)
-            ->assertJsonPath('meta.to', 20);
+            ->assertJsonPath('meta.from', 21)
+            ->assertJsonPath('meta.to', 25);
         $this->assertSame(25, $candidateCount);
-        $this->assertSame('Education study 11', $response->json('data.0.title'));
+        $this->assertSame('Education study 21', $response->json('data.0.title'));
     }
 
     public function test_query_rejects_results_when_a_candidate_leaves_the_public_catalog_during_scoring(): void

@@ -34,7 +34,12 @@ import {
   type OfficeRepositoryItemResource,
   type OfficeRepositoryUpdateInput,
 } from "./api";
-import { Button, Pagination, SortableHeader } from "./components";
+import {
+  Button,
+  Pagination,
+  ResultsPerPage,
+  SortableHeader,
+} from "./components";
 import { instituteNames, programsByInstitute } from "./data";
 import { formatPhilippineDateTime } from "./dateTime";
 import { ConfirmDialog, Modal } from "./Modal";
@@ -899,6 +904,7 @@ export default function ManageRepository({
     institute: "",
   });
   const [page, setPage] = useState(1);
+  const [perPage, setPerPage] = useState(10);
   const [addStudyOpen, setAddStudyOpen] = useState(false);
   const [sort, setSort] = useState<Sort>("updated_at");
   const [direction, setDirection] = useState<"asc" | "desc">("desc");
@@ -973,7 +979,7 @@ export default function ManageRepository({
         sort: bucket === "recycle" ? undefined : sort,
         direction: bucket === "recycle" ? undefined : direction,
         page,
-        per_page: 10,
+        per_page: perPage,
       },
       undefined,
       controller.signal,
@@ -1005,7 +1011,7 @@ export default function ManageRepository({
         if (generation === requestGeneration.current) setLoading(false);
       });
     return () => controller.abort();
-  }, [bucket, appliedFilters, direction, page, reloadVersion, sort]);
+  }, [bucket, appliedFilters, direction, page, perPage, reloadVersion, sort]);
 
   useEffect(() => {
     if (selectedId === null) return;
@@ -1298,6 +1304,14 @@ export default function ManageRepository({
             />
             <FieldError messages={filterFieldErrors.institute} />
           </label>
+          <ResultsPerPage
+            value={perPage}
+            onChange={(value) => {
+              setPage(1);
+              setPerPage(value);
+              setLoading(true);
+            }}
+          />
           <Button
             type="button"
             variant="secondary"
@@ -1481,6 +1495,7 @@ export default function ManageRepository({
               <Pagination
                 meta={meta}
                 noun="records"
+                showGoToPage
                 onPage={(nextPage) => {
                   if (nextPage === meta.current_page) return;
                   setLoading(true);

@@ -2942,20 +2942,32 @@ p {
   font-size: 17px;
 }
 .sort-control {
-  padding: 4px 0;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 7px;
   color: var(--slate);
 }
 .sort-control select {
-  border: 0;
+  min-height: 34px;
+  padding: 0 28px 0 10px;
+  border: 1px solid #b8cec0;
+  border-radius: 7px;
   outline: 0;
-  color: var(--slate);
-  background: transparent;
+  color: var(--ink);
+  background-color: var(--paper);
   font-size: 11px;
+  color-scheme: light;
+}
+.sort-control select:focus-visible {
+  border-color: var(--fern);
+  box-shadow: 0 0 0 3px rgb(43 112 75 / 10%);
+}
+.sort-control option {
+  color: var(--ink);
+  background: var(--paper);
 }
 .sort-control svg {
+  flex: 0 0 auto;
   width: 14px;
 }
 .catalog-layout {
@@ -6280,6 +6292,76 @@ button[aria-expanded="true"] > .sidebar-nav-chevron {
   background: transparent;
   box-shadow: none;
 }
+.repository-toolbar {
+  display: grid;
+  grid-template-columns: minmax(260px, 1.5fr) repeat(auto-fit, minmax(150px, 0.55fr));
+  gap: 12px;
+  align-items: end;
+}
+.repository-toolbar > label,
+.repository-toolbar .results-per-page-control {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  color: var(--slate);
+  font-size: 11px;
+  font-weight: 700;
+}
+.repository-toolbar .repository-toolbar-search {
+  min-width: 260px;
+}
+.repository-toolbar input,
+.repository-toolbar select,
+.repository-toolbar .select-menu-button {
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  box-sizing: border-box;
+  border: 1px solid #b8cec0;
+  border-radius: 8px;
+  color: var(--ink);
+  background: var(--paper);
+  font: inherit;
+  font-size: 12px;
+}
+.repository-toolbar input { padding: 0 11px; }
+.repository-toolbar input:focus-visible,
+.repository-toolbar select:focus-visible,
+.repository-toolbar .select-menu-button:focus-visible {
+  border-color: var(--fern);
+  outline: 2px solid color-mix(in srgb, var(--fern) 28%, transparent);
+  outline-offset: 1px;
+}
+.repository-pagination {
+  margin-top: 16px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+}
+.repository-pagination .admin-pagination { gap: 6px; }
+.repository-pagination .pagination-summary { font-size: 12px; }
+.repository-pagination .pagination-pages { gap: 4px; }
+.repository-pagination .admin-pagination .button {
+  min-height: 34px;
+  border-radius: 7px;
+  box-shadow: none;
+}
+.repository-pagination .admin-pagination .pagination-page {
+  min-width: 34px;
+  padding-inline: 8px;
+}
+.repository-pagination .pagination-ellipsis {
+  min-width: 24px;
+  text-align: center;
+}
+.librarian-repository-card .repository-toolbar {
+  margin-bottom: 16px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+}
 
 .librarian-repository-filters {
   display: grid;
@@ -6382,6 +6464,10 @@ button[aria-expanded="true"] > .sidebar-nav-chevron {
   font-weight: 700;
   white-space: nowrap;
 }
+.archived-role-repository-card .repository-toolbar {
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--line);
+}
 .archived-role-repository-filters {
   padding: 14px 20px;
   border-bottom: 1px solid var(--line);
@@ -6447,6 +6533,12 @@ button[aria-expanded="true"] > .sidebar-nav-chevron {
   min-height: 36px;
 }
 @media (max-width: 760px) {
+  .repository-toolbar {
+    grid-template-columns: 1fr;
+  }
+  .repository-toolbar .repository-toolbar-search {
+    min-width: 0;
+  }
   .archived-role-repository-intro {
     align-items: flex-start;
     flex-direction: column;
@@ -11454,20 +11546,45 @@ td strong {
   overflow: visible;
   border-radius: var(--radius-md);
   box-shadow: 0 6px 20px rgba(21, 55, 36, 0.045);
+  container-type: inline-size;
 }
 .user-management-toolbar {
   padding: 16px 18px;
   border-bottom: 1px solid var(--line);
   display: grid;
   grid-template-columns:
-    minmax(260px, 1fr) minmax(150px, 190px) minmax(150px, 190px)
-    40px;
+    minmax(220px, 1fr) minmax(130px, 170px) minmax(130px, 170px)
+    minmax(140px, 165px) 40px;
   align-items: center;
   gap: 10px;
   background: #fbfcfb;
 }
 .user-management-toolbar label {
+  display: grid;
+  gap: 6px;
   min-width: 0;
+  color: var(--slate);
+  font-size: 11px;
+  font-weight: 650;
+}
+.user-management-toolbar .results-per-page-control {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  width: 100%;
+  color: var(--slate);
+  font-size: 11px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.user-management-toolbar .results-per-page-control input {
+  min-width: 0;
+  max-width: 100%;
+}
+.user-management-toolbar .user-management-refresh {
+  width: 40px;
+  min-width: 40px;
+  align-self: end;
 }
 .user-management-toolbar .select-menu-options {
   top: calc(100% + 6px);
@@ -11476,17 +11593,21 @@ td strong {
 }
 .user-management-search {
   position: relative;
+  display: grid;
+  gap: 6px;
+  color: var(--slate);
+  font-size: 11px;
+  font-weight: 650;
 }
 .user-management-search > svg {
   width: 16px;
   height: 16px;
   position: absolute;
-  top: 50%;
+  bottom: 12px;
   left: 12px;
   z-index: 1;
   color: var(--slate);
   pointer-events: none;
-  transform: translateY(-50%);
 }
 .user-management-toolbar .user-management-search input {
   padding-left: 38px;
@@ -12301,10 +12422,51 @@ td strong {
   justify-content: flex-end;
   gap: 8px;
 }
+.admin-pagination.has-go-to-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto minmax(0, 1fr);
+}
+.results-per-page-control {
+  min-width: 112px;
+}
+.results-per-page-control input {
+  width: 100%;
+  min-height: 40px;
+  box-sizing: border-box;
+  padding: 0 11px;
+  border: 1px solid #b8cec0;
+  border-radius: 7px;
+  outline: 0;
+  color: var(--ink);
+  background: var(--paper);
+  font: inherit;
+  font-size: 12px;
+  color-scheme: light;
+}
+.results-per-page-control input::placeholder {
+  color: #6f7d75;
+  opacity: 1;
+}
+.results-per-page-control input:focus-visible {
+  border-color: var(--fern);
+  box-shadow: 0 0 0 3px rgb(43 112 75 / 10%);
+}
+.results-per-page-control small {
+  display: block;
+  max-width: 180px;
+  margin-top: 4px;
+  color: var(--danger);
+  font-size: 11px;
+  line-height: 1.3;
+}
 .admin-pagination .pagination-summary {
   margin-right: auto;
   color: var(--slate);
   font-size: 11px;
+}
+.admin-pagination.has-go-to-page .pagination-summary {
+  margin-right: 0;
+  justify-self: start;
 }
 .pagination-pages {
   display: flex;
@@ -12320,6 +12482,52 @@ td strong {
 }
 .admin-pagination .button {
   min-height: 36px;
+}
+.pagination-go-to {
+  min-height: 36px;
+  margin-left: 10px;
+  padding-left: 16px;
+  border-left: 1px solid var(--line);
+  display: grid;
+  grid-template-columns: auto 58px;
+  align-items: center;
+  gap: 8px;
+  justify-self: end;
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.pagination-go-to input {
+  width: 58px;
+  min-height: 34px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid #b8cec0;
+  border-radius: 7px;
+  outline: 0;
+  color: var(--ink);
+  background: var(--paper);
+  font: inherit;
+  font-weight: 500;
+}
+.pagination-go-to input:focus-visible {
+  border-color: var(--fern);
+  box-shadow: 0 0 0 3px rgb(43 112 75 / 10%);
+}
+.pagination-go-to.has-error input {
+  border-color: var(--danger);
+}
+.pagination-go-to small {
+  grid-column: 1 / -1;
+  width: 100%;
+  max-width: 180px;
+  margin-top: -2px;
+  color: var(--danger);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: normal;
 }
 .admin-stat-grid {
   display: grid;
@@ -12943,6 +13151,7 @@ td strong {
   .admin-card-heading,
   .admin-pagination {
     align-items: stretch;
+    display: flex;
     flex-direction: column;
   }
   .admin-pagination .pagination-summary {
@@ -12950,6 +13159,14 @@ td strong {
   }
   .pagination-pages {
     flex-wrap: wrap;
+  }
+  .pagination-go-to {
+    align-self: flex-start;
+    margin-left: 0;
+    padding-top: 8px;
+    padding-left: 0;
+    border-top: 1px solid var(--line);
+    border-left: 0;
   }
   .admin-stat-grid {
     grid-template-columns: repeat(2, 1fr);

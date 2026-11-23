@@ -148,7 +148,7 @@
 
 .manage-repository-filter-row {
   display: grid;
-  grid-template-columns: minmax(220px, 1.5fr) minmax(220px, 1fr) auto;
+  grid-template-columns: minmax(280px, 1.7fr) minmax(200px, 1fr) minmax(150px, 190px) 40px;
   gap: 12px;
   align-items: end;
   margin: 0 0 16px;
@@ -1422,6 +1422,10 @@
 @media (min-width: 641px) and (max-width: 1100px) {
   .manage-repository-filter-row {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .manage-repository-filter-row .results-per-page-control {
+    min-width: 150px;
   }
 }
 

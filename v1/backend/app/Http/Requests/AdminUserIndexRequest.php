@@ -29,7 +29,7 @@ class AdminUserIndexRequest extends FormRequest
                 'last_login_at',
             ])],
             'direction' => ['nullable', 'string', Rule::in(['asc', 'desc'])],
-            'per_page' => ['nullable', 'integer', Rule::in([10, 25, 50, 100])],
+            'per_page' => ['nullable', 'integer', 'min:1', 'max:100'],
             'page' => ['nullable', 'integer', 'min:1'],
         ];
     }

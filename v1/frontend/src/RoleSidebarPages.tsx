@@ -180,6 +180,7 @@ import ManuscriptFilePicker from "./ManuscriptFilePicker";
 import {
   Button,
   Pagination,
+  ResultsPerPage,
   SortableHeader,
   ToastNotification,
 } from "./components";
@@ -6235,6 +6236,49 @@ function CoordinatorResearchAssignments() {
   );
 }
 
+function RepositoryToolbar(props: {
+  search: string;
+  onSearchChange: (value: string) => void;
+  onSearchSubmit?: () => void;
+  searchLabel?: string;
+  searchPlaceholder: string;
+  filters?: React.ReactNode;
+  perPage: number;
+  onPerPageChange: (value: number) => void;
+}) {
+  return (
+    <form
+      className="repository-toolbar"
+      onSubmit={(event) => {
+        event.preventDefault();
+        props.onSearchSubmit?.();
+      }}
+    >
+      <label className="repository-toolbar-search">
+        {props.searchLabel ?? "Search"}
+        <input
+          value={props.search}
+          onChange={(event) => props.onSearchChange(event.target.value)}
+          placeholder={props.searchPlaceholder}
+        />
+      </label>
+      {props.filters}
+      <ResultsPerPage
+        value={props.perPage}
+        onChange={props.onPerPageChange}
+      />
+    </form>
+  );
+}
+
+function RepositoryPagination(props: React.ComponentProps<typeof Pagination>) {
+  return (
+    <div className="repository-pagination">
+      <Pagination {...props} showGoToPage />
+    </div>
+  );
+}
+
 function CoordinatorRepository({
   role,
   navigate,
@@ -6256,6 +6300,7 @@ function CoordinatorRepository({
     year: "",
   });
   const [page, setPage] = useState(1);
+  const [perPage, setPerPage] = useState(10);
   const [sort, setSort] = useState<
     | "title"
     | "submission_status"
@@ -6275,6 +6320,7 @@ function CoordinatorRepository({
   > | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState("");
+
   useEffect(() => {
     const controller = new AbortController();
     void listCoordinatorRepository(
@@ -6286,10 +6332,10 @@ function CoordinatorRepository({
         sort,
         direction,
         page,
-        per_page: 10,
+        per_page: perPage,
       },
-      globalThis.fetch,
-      controller.signal,
+      (input, init) =>
+        globalThis.fetch(input, { ...init, signal: controller.signal }),
     )
       .then((response) => {
         setResult(response);
@@ -6305,7 +6351,35 @@ function CoordinatorRepository({
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [attempt, direction, filters, page, sort, view]);
+  }, [attempt, direction, filters, page, perPage, sort, view]);
+
+  function changeView(next: RepositoryView) {
+    setLoading(true);
+    setView(next);
+    setPage(1);
+  }
+  function changeSort(next: typeof sort) {
+    setLoading(true);
+    setPage(1);
+    if (sort === next)
+      setDirection((current) => (current === "asc" ? "desc" : "asc"));
+    else {
+      setSort(next);
+      setDirection("asc");
+    }
+  }
+  function openDetail(id: number) {
+    setDetailLoading(true);
+    setDetailError("");
+    void getCoordinatorRepositoryDetail(id)
+      .then(setSelected)
+      .catch((requestError) =>
+        setDetailError(
+          friendlyError(requestError, "Repository details are unavailable"),
+        ),
+      )
+      .finally(() => setDetailLoading(false));
+  }
   const summary = result?.summary ?? {
     all: 0,
     ongoing: 0,
@@ -6317,21 +6391,8 @@ function CoordinatorRepository({
     row.archive_status === "archived"
       ? "Archived"
       : label(row.submission_status ?? "ongoing");
-  const changeView = (next: RepositoryView) => {
-    setLoading(true);
-    setView(next);
-    setPage(1);
-  };
-  const changeSort = (next: typeof sort) => {
-    setLoading(true);
-    setPage(1);
-    if (sort === next)
-      setDirection((current) => (current === "asc" ? "desc" : "asc"));
-    else {
-      setSort(next);
-      setDirection("asc");
-    }
-  };
+  const repositoryLabel = (value: string | null) =>
+    value ? label(value) : "—";
   const closeDetail = () => {
     setSelected(null);
     setDetailError("");
@@ -6367,6 +6428,7 @@ function CoordinatorRepository({
           ),
       }
     : null;
+
   return (
     <div className="workspace-content admin-sidebar-page coordinator-repository-page">
       <RolePageHeader
@@ -6430,59 +6492,61 @@ function CoordinatorRepository({
         className="panel-card coordinator-repository-content"
         aria-busy={loading}
       >
-        <div className="coordinator-repository-filters">
-          <label>
-            Search
-            <input
-              value={filters.search}
-              placeholder="Search by title or author"
-              onChange={(event) => {
-                setLoading(true);
-                setPage(1);
-                setFilters((current) => ({
-                  ...current,
-                  search: event.target.value,
-                }));
-              }}
-            />
-          </label>
-          <label>
-            Visibility
-            <SelectMenu
-              label="Visibility"
-              value={filters.visibility}
-              onChange={(value) => {
-                setLoading(true);
-                setPage(1);
-                setFilters((current) => ({ ...current, visibility: value }));
-              }}
-              options={[
-                { value: "", label: "All visibility" },
-                { value: "public", label: "Public" },
-                { value: "private", label: "Private" },
-              ]}
-            />
-          </label>
-          <label>
-            Publication Year
-            <SelectMenu
-              label="Publication Year"
-              value={filters.year}
-              onChange={(value) => {
-                setLoading(true);
-                setPage(1);
-                setFilters((current) => ({ ...current, year: value }));
-              }}
-              options={[
-                { value: "", label: "All years" },
-                ...(result?.filters.years ?? []).map((year) => ({
-                  value: String(year),
-                  label: String(year),
-                })),
-              ]}
-            />
-          </label>
-        </div>
+        <RepositoryToolbar
+          search={filters.search}
+          searchPlaceholder="Search by title or author"
+          onSearchChange={(search) => {
+            setLoading(true);
+            setPage(1);
+            setFilters((current) => ({ ...current, search }));
+          }}
+          filters={
+            <>
+              <label>
+                Visibility
+                <SelectMenu
+                  label="Visibility"
+                  value={filters.visibility}
+                  onChange={(value) => {
+                    setLoading(true);
+                    setPage(1);
+                    setFilters((current) => ({ ...current, visibility: value }));
+                  }}
+                  options={[
+                    { value: "", label: "All visibility" },
+                    { value: "public", label: "Public" },
+                    { value: "private", label: "Private" },
+                  ]}
+                />
+              </label>
+              <label>
+                Publication Year
+                <SelectMenu
+                  label="Publication Year"
+                  value={filters.year}
+                  onChange={(value) => {
+                    setLoading(true);
+                    setPage(1);
+                    setFilters((current) => ({ ...current, year: value }));
+                  }}
+                  options={[
+                    { value: "", label: "All years" },
+                    ...(result?.filters.years ?? []).map((year) => ({
+                      value: String(year),
+                      label: String(year),
+                    })),
+                  ]}
+                />
+              </label>
+            </>
+          }
+          perPage={perPage}
+          onPerPageChange={(value) => {
+            setLoading(true);
+            setPage(1);
+            setPerPage(value);
+          }}
+        />
         {error ? (
           <InlineError
             message={error}
@@ -6563,7 +6627,7 @@ function CoordinatorRepository({
                       </td>
                       <td data-label="Status">{status(row)}</td>
                       <td data-label="Visibility">
-                        {row.visibility ? label(row.visibility) : "—"}
+                        {repositoryLabel(row.visibility)}
                       </td>
                       <td data-label="Year">{row.publication_year ?? "—"}</td>
                       <td data-label="Updated">
@@ -6575,21 +6639,7 @@ function CoordinatorRepository({
                           className="icon-button coordinator-repository-view"
                           aria-label={`View ${row.title}`}
                           title="View details"
-                          onClick={() => {
-                            setDetailLoading(true);
-                            setDetailError("");
-                            void getCoordinatorRepositoryDetail(row.id)
-                              .then(setSelected)
-                              .catch((requestError) =>
-                                setDetailError(
-                                  friendlyError(
-                                    requestError,
-                                    "Repository details are unavailable",
-                                  ),
-                                ),
-                              )
-                              .finally(() => setDetailLoading(false));
-                          }}
+                          onClick={() => openDetail(row.id)}
                         >
                           <Eye aria-hidden="true" />
                         </button>
@@ -6599,13 +6649,7 @@ function CoordinatorRepository({
                 </tbody>
               </table>
             </div>
-            <div className="coordinator-repository-pagination">
-              <p>
-                {result.meta.from === null
-                  ? "Showing 0 records"
-                  : `Showing ${result.meta.from} to ${result.meta.to} of ${result.meta.total} records${institute ? ` (${institute.acronym})` : ""}`}
-              </p>
-              <Pagination
+            <RepositoryPagination
                 meta={result.meta}
                 noun="records"
                 onPage={(next) => {
@@ -6613,7 +6657,6 @@ function CoordinatorRepository({
                   setPage(next);
                 }}
               />
-            </div>
           </>
         )}
       </section>
@@ -6628,7 +6671,9 @@ function CoordinatorRepository({
           ) : (
             <InlineError
               message={detailError}
-              retry={() => setDetailError("")}
+              retry={() => {
+                setDetailError("");
+              }}
             />
           )}
         </Modal>
@@ -7691,6 +7736,7 @@ function LibrarianRepositoryCatalog({
     year: "",
   });
   const [page, setPage] = useState(1);
+  const [perPage, setPerPage] = useState(10);
   const [sort, setSort] = useState<
     | "title"
     | "submission_status"
@@ -7720,45 +7766,49 @@ function LibrarianRepositoryCatalog({
   const { filters, change } = useLiveFilters(
     { search: "", visibility: "", year: "" },
     (next) => {
+      setLoading(true);
       setPage(1);
       setQuery(next);
       reload();
     },
+    350,
   );
 
   useEffect(() => {
-    let cancelled = false;
-    void listRepositoryCatalog({
-      ...query,
-      visibility:
-        query.visibility === "private" ||
-        query.visibility === "public" ||
-        query.visibility === "registered_only"
-          ? query.visibility
-          : undefined,
-      year: query.year ? Number(query.year) : undefined,
-      sort: sort || undefined,
-      direction: sort ? sortDirection : undefined,
-      page,
-      per_page: 25,
-    })
+    const controller = new AbortController();
+    void listRepositoryCatalog(
+      {
+        ...query,
+        visibility:
+          query.visibility === "private" ||
+          query.visibility === "public" ||
+          query.visibility === "registered_only"
+            ? query.visibility
+            : undefined,
+        year: query.year ? Number(query.year) : undefined,
+        sort: sort || undefined,
+        direction: sort ? sortDirection : undefined,
+        page,
+        per_page: perPage,
+      },
+      (input, init) =>
+        globalThis.fetch(input, { ...init, signal: controller.signal }),
+    )
       .then((response) => {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         setResult(response);
         setError("");
         setLoading(false);
       })
       .catch((requestError) => {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         setError(
           friendlyError(requestError, "Repository records are unavailable"),
         );
         setLoading(false);
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [attempt, page, query, sort, sortDirection]);
+    return () => controller.abort();
+  }, [attempt, page, perPage, query, sort, sortDirection]);
 
   function changeSort(column: NonNullable<typeof sort>) {
     setPage(1);
@@ -7770,8 +7820,14 @@ function LibrarianRepositoryCatalog({
     setSortDirection("asc");
   }
 
-  function applyFilters(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  function applyFilters() {
+    if (
+      query.search === filters.search &&
+      query.visibility === filters.visibility &&
+      query.year === filters.year
+    )
+      return;
+    setLoading(true);
     setPage(1);
     setQuery(filters);
     reload();
@@ -7838,47 +7894,50 @@ function LibrarianRepositoryCatalog({
         }
       />
       <section className="panel-card admin-data-card manage-repository-card librarian-repository-card">
-        <form
-          className="manage-repository-filter-row librarian-repository-filters"
-          onSubmit={applyFilters}
-        >
-          <label>
-            Search
-            <input
-              value={filters.search}
-              onChange={(event) => change("search", event.target.value)}
-              placeholder="Search by title or author"
-            />
-          </label>
-          <label>
-            Visibility
-            <SelectMenu
-              label="Visibility"
-              value={filters.visibility}
-              onChange={(value) => change("visibility", value)}
-              options={[
-                { value: "", label: "All visibility" },
-                { value: "public", label: "Public" },
-                { value: "private", label: "Private" },
-              ]}
-            />
-          </label>
-          <label>
-            Publication year
-            <SelectMenu
-              label="Publication year"
-              value={filters.year}
-              onChange={(value) => change("year", value)}
-              options={[
-                { value: "", label: "All years" },
-                ...(result?.filters.years ?? []).map((year) => ({
-                  value: String(year),
-                  label: String(year),
-                })),
-              ]}
-            />
-          </label>
-        </form>
+        <RepositoryToolbar
+          search={filters.search}
+          searchPlaceholder="Search by title or author"
+          onSearchChange={(value) => change("search", value)}
+          onSearchSubmit={applyFilters}
+          filters={
+            <>
+              <label>
+                Visibility
+                <SelectMenu
+                  label="Visibility"
+                  value={filters.visibility}
+                  onChange={(value) => change("visibility", value)}
+                  options={[
+                    { value: "", label: "All visibility" },
+                    { value: "public", label: "Public" },
+                    { value: "private", label: "Private" },
+                  ]}
+                />
+              </label>
+              <label>
+                Publication year
+                <SelectMenu
+                  label="Publication year"
+                  value={filters.year}
+                  onChange={(value) => change("year", value)}
+                  options={[
+                    { value: "", label: "All years" },
+                    ...(result?.filters.years ?? []).map((year) => ({
+                      value: String(year),
+                      label: String(year),
+                    })),
+                  ]}
+                />
+              </label>
+            </>
+          }
+          perPage={perPage}
+          onPerPageChange={(value) => {
+            setLoading(true);
+            setPage(1);
+            setPerPage(value);
+          }}
+        />
         {error ? (
           <InlineError message={error} retry={reload} />
         ) : loading || result === null ? (
@@ -7973,7 +8032,7 @@ function LibrarianRepositoryCatalog({
                 </tbody>
               </table>
             </div>
-            <Pagination
+            <RepositoryPagination
               meta={result.meta}
               noun="records"
               onPage={(nextPage) => {
@@ -8079,6 +8138,8 @@ function ArchivedRoleRepository({ role }: { role: Role }) {
   const [search, setSearch] = useState("");
   const [year, setYear] = useState("");
   const [query, setQuery] = useState({ search: "", year: "" });
+  const [page, setPage] = useState(1);
+  const [perPage, setPerPage] = useState(10);
   const [result, setResult] = useState<Awaited<
     ReturnType<typeof searchArchivedRoleRepository>
   > | null>(null);
@@ -8089,13 +8150,29 @@ function ArchivedRoleRepository({ role }: { role: Role }) {
     string | number | null
   >(null);
 
+  const applySearch = (nextSearch: string) => {
+    const normalizedSearch = nextSearch.trim();
+    setPage(1);
+    setQuery((current) =>
+      current.search === normalizedSearch
+        ? current
+        : { ...current, search: normalizedSearch },
+    );
+  };
+
+  useEffect(() => {
+    const handle = window.setTimeout(() => applySearch(search), 350);
+    return () => window.clearTimeout(handle);
+  }, [search]);
+
   useEffect(() => {
     const controller = new AbortController();
     void searchArchivedRoleRepository(
       {
         q: query.search,
         year: query.year || undefined,
-        perPage: 100,
+        page,
+        perPage,
       },
       globalThis.fetch,
       controller.signal,
@@ -8114,7 +8191,7 @@ function ArchivedRoleRepository({ role }: { role: Role }) {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [attempt, query]);
+  }, [attempt, page, perPage, query]);
 
   const years = result?.years ?? [];
 
@@ -8133,43 +8210,44 @@ function ArchivedRoleRepository({ role }: { role: Role }) {
           </div>
           <span>{result?.meta.total ?? 0} archived studies</span>
         </header>
-        <form
-          className="archived-role-repository-filters"
-          onSubmit={(event) => {
-            event.preventDefault();
+        <RepositoryToolbar
+          search={search}
+          searchLabel="Search archived studies"
+          searchPlaceholder="Search by title, author, or keyword"
+          onSearchChange={(value) => {
             setLoading(true);
-            setQuery({ search: search.trim(), year });
+            setSearch(value);
           }}
-        >
-          <label>
-            Search archived studies
-            <input
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              placeholder="Search by title, author, or keyword"
-            />
-          </label>
-          <label>
-            Publication year
-            <SelectMenu
-              label="Archived publication year"
-              value={year}
-              onChange={(value) => {
-                setYear(value);
-                setLoading(true);
-                setQuery((current) => ({ ...current, year: value }));
-              }}
-              options={[
-                { value: "", label: "All years" },
-                ...years.map((value) => ({
-                  value: String(value),
-                  label: String(value),
-                })),
-              ]}
-            />
-          </label>
-          <Button type="submit">Search</Button>
-        </form>
+          onSearchSubmit={() => applySearch(search)}
+          filters={
+            <label>
+              Publication year
+              <SelectMenu
+                label="Archived publication year"
+                value={year}
+                onChange={(value) => {
+                  setYear(value);
+                  setLoading(true);
+                  setPage(1);
+                  setQuery((current) => ({ ...current, year: value }));
+                }}
+                options={[
+                  { value: "", label: "All years" },
+                  ...years.map((value) => ({
+                    value: String(value),
+                    label: String(value),
+                  })),
+                ]}
+              />
+            </label>
+          }
+          perPage={perPage}
+          onPerPageChange={(value) => {
+            setLoading(true);
+            setPage(1);
+            setPerPage(value);
+          }}
+        />
         {error ? (
           <InlineError message={error} retry={reload} />
         ) : loading || result === null ? (
@@ -8181,8 +8259,9 @@ function ArchivedRoleRepository({ role }: { role: Role }) {
               : "No archived studies are available."}
           </p>
         ) : (
-          <div className="admin-table-wrap archived-role-repository-table-wrap">
-            <table>
+          <>
+            <div className="admin-table-wrap archived-role-repository-table-wrap">
+              <table>
               <caption className="sr-only">Archived repository studies</caption>
               <thead>
                 <tr>
@@ -8219,8 +8298,17 @@ function ArchivedRoleRepository({ role }: { role: Role }) {
                   </tr>
                 ))}
               </tbody>
-            </table>
-          </div>
+              </table>
+            </div>
+            <RepositoryPagination
+              meta={result.meta}
+              noun="studies"
+              onPage={(nextPage) => {
+                setLoading(true);
+                setPage(nextPage);
+              }}
+            />
+          </>
         )}
       </section>
       {metadataResearchId !== null && (

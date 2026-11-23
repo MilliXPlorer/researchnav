@@ -15,7 +15,12 @@ import type {
   LaravelPaginationMeta,
   UserDirectorySummary,
 } from "./api";
-import { Button, Pagination, SortableHeader } from "./components";
+import {
+  Button,
+  Pagination,
+  ResultsPerPage,
+  SortableHeader,
+} from "./components";
 import { formatPhilippineDate } from "./dateTime";
 import { useDebouncedValue } from "./useDebouncedValue";
 import { useDialogFocus } from "./useDialogFocus";
@@ -41,7 +46,7 @@ export interface UserDirectoryQuery {
   sort?: UserDirectorySort;
   direction?: "asc" | "desc";
   page: number;
-  per_page: 10;
+  per_page: number;
 }
 
 interface UserDirectoryPage {
@@ -209,7 +214,7 @@ export default function UserRoleManagement({
       <section className="panel-card user-management-directory">
         <div className="user-management-toolbar">
           <label className="user-management-search">
-            <span className="sr-only">Search</span>
+            <span>Search</span>
             <Search aria-hidden="true" />
             <input
               type="search"
@@ -223,7 +228,7 @@ export default function UserRoleManagement({
             />
           </label>
           <label>
-            <span className="sr-only">Role</span>
+            <span>Role</span>
             <SelectMenu
               label="Role"
               value={query.role}
@@ -237,7 +242,7 @@ export default function UserRoleManagement({
             />
           </label>
           <label>
-            <span className="sr-only">Access status</span>
+            <span>Status</span>
             <SelectMenu
               label="Access status"
               value={query.access_status}
@@ -253,6 +258,13 @@ export default function UserRoleManagement({
               ]}
             />
           </label>
+          <ResultsPerPage
+            value={query.per_page}
+            onChange={(value) => {
+              setLoading(true);
+              setQuery((current) => ({ ...current, per_page: value, page: 1 }));
+            }}
+          />
           <Button
             variant="secondary"
             className={`icon-button user-management-refresh${loading ? " is-loading" : ""}`}
@@ -366,6 +378,7 @@ export default function UserRoleManagement({
               <Pagination
                 meta={page.meta}
                 noun="users"
+                showGoToPage
                 onPage={(nextPage) =>
                   setQuery((current) => ({ ...current, page: nextPage }))
                 }
