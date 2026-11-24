@@ -49,7 +49,7 @@ class SupportAssignmentController extends DomainController
             ->orderBy('last_name')
             ->limit(20)
             ->get()
-            ->map(fn (User $user) => ['id' => $user->id, 'name' => $user->profileName(), 'email' => $user->email, 'role' => $role])
+            ->map(fn (User $user) => ['id' => $user->id, 'name' => $user->profileName() ?: $user->email, 'email' => $user->email, 'role' => $role])
             ->values();
 
         return response()->json(['data' => $users])->header('Cache-Control', 'private, no-store');

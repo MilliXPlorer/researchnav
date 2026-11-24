@@ -412,7 +412,7 @@ describe("CatalogPage public similarity search", () => {
       "/api/repository/similarity",
       expect.objectContaining({
         method: "POST",
-        body: JSON.stringify({ q: "water" }),
+        body: JSON.stringify({ q: "water", per_page: 10 }),
       }),
     );
   });
@@ -471,7 +471,7 @@ describe("CatalogPage public similarity search", () => {
       expect(fetch).toHaveBeenLastCalledWith(
         "/api/repository/similarity",
         expect.objectContaining({
-          body: JSON.stringify({ q: "water", sort: "newest" }),
+          body: JSON.stringify({ q: "water", sort: "newest", per_page: 10 }),
         }),
       ),
     );
@@ -507,10 +507,86 @@ describe("CatalogPage public similarity search", () => {
     expect(fetchMock).toHaveBeenLastCalledWith(
       "/api/repository/similarity",
       expect.objectContaining({
-        body: JSON.stringify({ q: "education", page: 2 }),
+        body: JSON.stringify({ q: "education", page: 2, per_page: 10 }),
       }),
     );
     expect(window.location.search).toContain("page=2");
+  });
+
+  it.each([20, 30])(
+    "requests %i similarity results per page and resets to page one",
+    async (perPage) => {
+      const fetchMock = vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            data: [resource(1, `${perPage} per page result`)],
+            links: { first: null, last: null, prev: null, next: null },
+            meta: {
+              current_page: 1,
+              from: 1,
+              last_page: 2,
+              links: [],
+              path: "/api/repository/similarity",
+              per_page: perPage,
+              to: perPage,
+              total: perPage + 1,
+            },
+          }),
+        ),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      renderCatalog("?q=education&page=2");
+      await screen.findByText(`${perPage} per page result`);
+      const input = screen.getByRole("textbox", {
+        name: "Results per page",
+      });
+      fireEvent.change(input, { target: { value: String(perPage) } });
+      fireEvent.keyDown(input, { key: "Enter" });
+
+      await waitFor(() =>
+        expect(fetchMock).toHaveBeenLastCalledWith(
+          "/api/repository/similarity",
+          expect.objectContaining({
+            body: JSON.stringify({ q: "education", per_page: perPage }),
+          }),
+        ),
+      );
+      expect(new URLSearchParams(window.location.search).has("page")).toBe(false);
+      expect(window.location.search).toContain(`per_page=${perPage}`);
+    },
+  );
+
+  it("supports previous, next, and numbered similarity pages", async () => {
+    const fetchMock = vi.fn(async (_path: string, init?: RequestInit) => {
+      const requestedPage = JSON.parse(String(init?.body)).page ?? 1;
+      return new Response(
+        JSON.stringify({
+          data: [resource(requestedPage, `Navigation page ${requestedPage}`)],
+          links: { first: null, last: null, prev: null, next: null },
+          meta: {
+            current_page: requestedPage,
+            from: requestedPage,
+            last_page: 3,
+            links: [],
+            path: "/api/repository/similarity",
+            per_page: 10,
+            to: requestedPage,
+            total: 3,
+          },
+        }),
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderCatalog("?q=education&page=2");
+    await screen.findByText("Navigation page 2");
+    fireEvent.click(screen.getByRole("button", { name: "Previous" }));
+    await screen.findByText("Navigation page 1");
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await screen.findByText("Navigation page 2");
+    fireEvent.click(screen.getByRole("button", { name: "Page 3" }));
+    await screen.findByText("Navigation page 3");
   });
 
   it("uses a centered accessible title-aware circular progress indicator", () => {

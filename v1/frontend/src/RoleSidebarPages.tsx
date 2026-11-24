@@ -1,4 +1,4 @@
-﻿import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { formatPhilippineDateTime, philippineDateToday } from "./dateTime";
 import { processingProgress } from "./processingProgress";
 import UserRoleManagementWorkspace, {
@@ -47,6 +47,7 @@ import {
   FileText,
   Folder,
   FolderOpen,
+  PenLine,
   GraduationCap,
   Globe2,
   Layers3,
@@ -1114,14 +1115,11 @@ function AdviserMonitoring({ role }: { role: Role }) {
         description="Record your Adviser participation in the official form before and after proposal defense. Final verification remains with the Research Instructor."
       />
       {notice && (
-        <p
-          role="status"
-          className={
-            notice.includes("could not") ? "admin-error" : "admin-success"
-          }
-        >
-          {notice}
-        </p>
+        <ToastNotification
+          message={notice}
+          type={notice.includes("could not") ? "error" : "success"}
+          onDismiss={() => setNotice("")}
+        />
       )}
       {documents.length > 0 && (
         <section className="panel-card">
@@ -2172,14 +2170,11 @@ function InstructorMonitoring({ role }: { role: Role }) {
         description="Official before- and after-proposal-defense forms verified by the Research Instructor."
       />
       {notice && (
-        <p
-          role="status"
-          className={
-            notice.includes("could not") ? "admin-error" : "admin-success"
-          }
-        >
-          {notice}
-        </p>
+        <ToastNotification
+          message={notice}
+          type={notice.includes("could not") ? "error" : "success"}
+          onDismiss={() => setNotice("")}
+        />
       )}
       {assignments.status === "ready" && assignments.data.length > 0 && (
         <section className="panel-card">
@@ -4870,14 +4865,11 @@ function PanelEvaluationForm({ role }: { role: Role }) {
             </Button>
           </form>
           {notice && (
-            <p
-              role="status"
-              className={
-                notice.includes("could not") ? "admin-error" : "admin-success"
-              }
-            >
-              {notice}
-            </p>
+            <ToastNotification
+              message={notice}
+              type={notice.includes("could not") ? "error" : "success"}
+              onDismiss={() => setNotice("")}
+            />
           )}
         </section>
       )}
@@ -5288,16 +5280,17 @@ function StatisticianMethodologyChecklist({ role }: { role: Role }) {
                 </Button>
               </div>
               {notice && (
-                <p
-                  role="status"
-                  className={
-                    notice.includes("could not") || notice.includes("required")
-                      ? "admin-error"
-                      : "admin-success"
-                  }
-                >
-                  {notice}
-                </p>
+                notice.includes("required") ? (
+                  <p role="alert" className="admin-error">
+                    {notice}
+                  </p>
+                ) : (
+                  <ToastNotification
+                    message={notice}
+                    type={notice.includes("could not") ? "error" : "success"}
+                    onDismiss={() => setNotice("")}
+                  />
+                )
               )}
             </section>
           )}
@@ -5612,16 +5605,11 @@ export function CoordinatorAccountRoles({ role }: { role: Role }) {
           </Button>
         </form>
         {notice && (
-          <p
-            role="status"
-            className={
-              notice === "Instructor account added."
-                ? "admin-success"
-                : "admin-error"
-            }
-          >
-            {notice}
-          </p>
+          <ToastNotification
+            message={notice}
+            type={notice === "Instructor account added." ? "success" : "error"}
+            onDismiss={() => setNotice("")}
+          />
         )}
       </section>
       <section className="panel-card admin-data-card">
@@ -6800,38 +6788,39 @@ function CoordinatorReports({ role }: { role: Role }) {
           </label>
         </div>
       </section>
+      <nav
+        className="project-workspace-tabs coordinator-report-switcher"
+        aria-label="Report sections"
+      >
+        {(
+          [
+            ["overview", "Overview", FileText],
+            ["instructors", "Research instructors", GraduationCap],
+            ["sections", "Class sections", Folder],
+            ["advisers", "Research advisers", Users],
+          ] as const
+        ).map(([section, title, Icon]) => (
+          <button
+            key={section}
+            type="button"
+            className={reportSection === section ? "is-active" : ""}
+            aria-pressed={reportSection === section}
+            onClick={() => {
+              setReportSection(section);
+            }}
+          >
+            <Icon aria-hidden="true" />
+            <span>{title}</span>
+          </button>
+        ))}
+      </nav>
       {state.status === "loading" ? (
-        <Loading label="Loading program report" />
+        <div className="coordinator-report-state"><Loading label="Loading program report" /></div>
       ) : state.status === "error" ? (
         <InlineError message={state.message} retry={reload} />
       ) : (
         <>
-          <nav
-            className="project-workspace-tabs coordinator-report-switcher"
-            aria-label="Report sections"
-          >
-            {(
-              [
-                ["overview", "Overview", FileText],
-                ["instructors", "Research instructors", GraduationCap],
-                ["sections", "Class sections", Folder],
-                ["advisers", "Research advisers", Users],
-              ] as const
-            ).map(([section, title, Icon]) => (
-              <button
-                key={section}
-                type="button"
-                className={reportSection === section ? "is-active" : ""}
-                aria-pressed={reportSection === section}
-                onClick={() => {
-                  setReportSection(section);
-                }}
-              >
-                <Icon aria-hidden="true" />
-                <span>{title}</span>
-              </button>
-            ))}
-          </nav>
+
           {reportSection === "overview" && (
             <ProgramCounts report={state.data} />
           )}
@@ -6904,12 +6893,12 @@ function ProgramCounts({ report }: { report: CoordinatorProgramReport }) {
       >
         <header>
           <div>
-            <h2 id="coordinator-workflow-title">Research workflow</h2>
+            <div className="coordinator-workflow-title"><h2 id="coordinator-workflow-title">Research workflow</h2><span>Reporting only (read-only)</span></div>
             <p>
-              Reporting only (read-only). Select a status to view its studies.
+              Select a status to view its studies.
             </p>
           </div>
-          <strong>Active researchers: {counts.active_researchers}</strong>
+          <p className="coordinator-workflow-researchers"><Users aria-hidden="true" /> Active researchers: <strong>{counts.active_researchers}</strong></p>
         </header>
         <div className="coordinator-workflow-rows">
           {workflow.map(([value, text, count]) => (
@@ -7110,28 +7099,32 @@ function EditorDashboard({ role }: { role: Role }) {
         title="Editor dashboard"
         description="Pending requests and accepted editorial assignments."
       />
-      <div className="score-grid">
+      <div className="editor-dashboard-kpi-grid">
         <button
           type="button"
-          className="panel-card admin-stat admin-stat-button"
+          className="editor-dashboard-kpi-button"
           onClick={() => setSelectedSection("requests")}
           aria-label="View pending requests"
         >
-          <strong>
-            {requests.status === "ready" ? requests.data.length : 0}
-          </strong>
-          <span>Pending requests</span>
+          <DashboardKpiCard
+            icon={PenLine}
+            label="Pending requests"
+            value={requests.status === "ready" ? requests.data.length : 0}
+            description="Editorial requests awaiting your response."
+          />
         </button>
         <button
           type="button"
-          className="panel-card admin-stat admin-stat-button"
+          className="editor-dashboard-kpi-button"
           onClick={() => setSelectedSection("assigned")}
           aria-label="View assigned research"
         >
-          <strong>
-            {assigned.status === "ready" ? assigned.data.length : 0}
-          </strong>
-          <span>Assigned research</span>
+          <DashboardKpiCard
+            icon={FolderOpen}
+            label="Assigned research"
+            value={assigned.status === "ready" ? assigned.data.length : 0}
+            description="Accepted studies ready for editorial review."
+          />
         </button>
       </div>
       {selectedSection !== null && (
@@ -8651,16 +8644,11 @@ function LibrarianMetadataStandards({ role }: { role: Role }) {
                 </Button>
               </form>
               {notice && (
-                <p
-                  role="status"
-                  className={
-                    notice.includes("could not")
-                      ? "admin-error"
-                      : "admin-success"
-                  }
-                >
-                  {notice}
-                </p>
+                <ToastNotification
+                  message={notice}
+                  type={notice.includes("could not") ? "error" : "success"}
+                  onDismiss={() => setNotice("")}
+                />
               )}
             </section>
           )}

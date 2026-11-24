@@ -24,7 +24,7 @@ import {
   type ResearchPeopleResource,
   type SharedMonitoringResearch,
 } from "./api";
-import { Button } from "./components";
+import { Button, ToastNotification } from "./components";
 import { ConfirmDialog } from "./Modal";
 import ResearchFolderRow from "./ResearchFolderRow";
 import StudyWorkspace from "./StudyWorkspace";
@@ -136,6 +136,11 @@ function AssignedResearchFoldersContent({
   const [respondingAssignmentId, setRespondingAssignmentId] = useState<
     number | null
   >(null);
+  const respondingAssignmentRef = useRef<number | null>(null);
+  const [assignmentFeedback, setAssignmentFeedback] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
   const [workflowAction, setWorkflowAction] = useState<
     "under_review" | "approved" | "archive" | null
   >(null);
@@ -198,14 +203,34 @@ function AssignedResearchFoldersContent({
     assignmentId: number,
     decision: "accept" | "decline",
   ) {
+    if (respondingAssignmentRef.current !== null) return;
+    respondingAssignmentRef.current = assignmentId;
     setRespondingAssignmentId(assignmentId);
+    setAssignmentFeedback(null);
     setError("");
     try {
       await respondToSupportAssignment(assignmentId, decision);
-      setAttempt((value) => value + 1);
+      setFolders((current) =>
+        decision === "decline"
+          ? current.filter((item) => item.assignment_id !== assignmentId)
+          : current.map((item) =>
+              item.assignment_id === assignmentId
+                ? { ...item, assignment_status: "accepted" }
+                : item,
+            ),
+      );
+      setAssignmentFeedback({
+        type: "success",
+        text: `Assignment request ${decision === "accept" ? "accepted" : "declined"}.`,
+      });
+      onResearchChanged?.();
     } catch {
-      setError("The assignment request could not be updated.");
+      setAssignmentFeedback({
+        type: "error",
+        text: "The assignment request could not be updated. Please try again.",
+      });
     } finally {
+      respondingAssignmentRef.current = null;
       setRespondingAssignmentId(null);
     }
   }
@@ -618,6 +643,13 @@ function AssignedResearchFoldersContent({
             </Button>
           </header>
           {error && <FoldersError message={error} onRetry={refreshFolders} />}
+          {assignmentFeedback && (
+            <ToastNotification
+              message={assignmentFeedback.text}
+              type={assignmentFeedback.type}
+              onDismiss={() => setAssignmentFeedback(null)}
+            />
+          )}
           {loading ? (
             <FoldersLoading label="Loading assigned studies" />
           ) : folders.length === 0 ? (

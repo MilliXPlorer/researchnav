@@ -21017,3 +21017,53 @@ body::-webkit-scrollbar {
     grid-template-columns: 1fr;
   }
 }
+
+.editor-dashboard-kpi-button {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.editor-dashboard-kpi-button .dashboard-kpi-card {
+  height: 100%;
+}
+.editor-dashboard-kpi-button:focus-visible {
+  outline: 2px solid var(--moss);
+  outline-offset: 4px;
+}
+
+.coordinator-report-state {
+  min-height: 96px;
+}
+.coordinator-workflow-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 9px;
+}
+.coordinator-workflow-title h2 {
+  margin: 0;
+  font-size: 18px;
+}
+.coordinator-workflow-title span {
+  border-radius: 999px;
+  padding: 4px 8px;
+  color: var(--moss);
+  background: var(--fern-soft);
+  font-size: 9px;
+  font-weight: 700;
+}
+.coordinator-workflow-researchers {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.coordinator-workflow-researchers svg {
+  width: 16px;
+  height: 16px;
+}

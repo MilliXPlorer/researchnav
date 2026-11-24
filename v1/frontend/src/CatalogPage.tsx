@@ -15,6 +15,7 @@ import {
   EmptyState,
   Logo,
   Pagination,
+  ResultsPerPage,
   SearchBox,
   SimilarityBadge,
   SimilarityRing,
@@ -119,6 +120,11 @@ export default function CatalogPage({
         .filter((id) => id >= 1 && id <= 17),
     [sdgFilter],
   );
+  const page = Math.max(1, Number(searchParams.get("page") ?? 1) || 1);
+  const perPage = Math.min(
+    100,
+    Math.max(1, Number(searchParams.get("per_page") ?? 10) || 10),
+  );
   const hasServerFilters =
     Boolean(yearFrom || yearTo || sdgIds.length) || institute !== "all";
   const serverFilterKey = JSON.stringify({
@@ -126,16 +132,18 @@ export default function CatalogPage({
     yearTo,
     institute,
     sdgIds,
+    page,
+    perPage,
   });
   const [serverFiltered, setServerFiltered] = useState<{
     key: string;
     status: "ready" | "error";
     records: ResearchRecord[];
+    meta: LaravelPaginationMeta;
   } | null>(null);
   const serverFilterState =
     serverFiltered?.key === serverFilterKey ? serverFiltered : null;
   const activeQuery = (searchParams.get("q") ?? "").trim();
-  const page = Math.max(1, Number(searchParams.get("page") ?? 1) || 1);
   const hasActiveSimilarityQuery = activeQuery.length > 0;
   // Derived, so the effect never has to write a loading flag.
   const serverFiltersLoading =
@@ -162,16 +170,19 @@ export default function CatalogPage({
         sdgIds,
         yearFrom: yearFrom || undefined,
         yearTo: yearTo || undefined,
+        page,
+        perPage,
       },
       globalThis.fetch,
       controller.signal,
     )
-      .then((filteredRecords) => {
+      .then((filteredResponse) => {
         if (active)
           setServerFiltered({
             key: serverFilterKey,
             status: "ready",
-            records: filteredRecords,
+            records: filteredResponse.data,
+            meta: filteredResponse.meta,
           });
       })
       .catch(() => {
@@ -180,6 +191,16 @@ export default function CatalogPage({
             key: serverFilterKey,
             status: "error",
             records: [],
+            meta: {
+              current_page: page,
+              from: null,
+              last_page: 1,
+              links: [],
+              path: "/api/repository",
+              per_page: perPage,
+              to: null,
+              total: 0,
+            },
           });
       });
 
@@ -191,6 +212,8 @@ export default function CatalogPage({
     hasActiveSimilarityQuery,
     hasServerFilters,
     institute,
+    page,
+    perPage,
     sdgIds,
     serverFilterKey,
     yearFrom,
@@ -213,6 +236,7 @@ export default function CatalogPage({
     sdgIds,
     sort: searchParams.get("sort") ?? "relevance",
     request: similarityRequest,
+    perPage,
   });
   const isCurrentSimilarityResponse =
     similarityResponse?.key === similarityKey &&
@@ -251,6 +275,7 @@ export default function CatalogPage({
         sdgIds,
         sort: (searchParams.get("sort") ?? "relevance") as
           "relevance" | "newest" | "oldest",
+        perPage,
       },
       globalThis.fetch,
       controller.signal,
@@ -293,6 +318,7 @@ export default function CatalogPage({
     hasActiveSimilarityQuery,
     institute,
     page,
+    perPage,
     sdgIds,
     searchParams,
     similarityRequest,
@@ -486,6 +512,10 @@ export default function CatalogPage({
               ]}
             />
           </label>
+          <ResultsPerPage
+            value={perPage}
+            onChange={(value) => updateParam("per_page", String(value))}
+          />
         </div>
         <aside className="aside-note catalog-search-tip">
           <strong>Search tip</strong>
@@ -503,7 +533,7 @@ export default function CatalogPage({
                     isCurrentSimilarityResponse &&
                     similarityResponse.status === "success"
                   ? similarityResponse.meta.total.toLocaleString()
-                  : results.length}
+                  : serverFilterState?.meta.total ?? records.length}
             </strong>{" "}
             {results.length === 1 ? "study" : "studies"} found
           </p>
@@ -660,9 +690,20 @@ export default function CatalogPage({
                 <Pagination
                   meta={similarityResponse.meta}
                   noun="studies"
+                  showGoToPage
                   onPage={(nextPage) => {
                     updateParam("page", String(nextPage));
                   }}
+                />
+              )}
+            {!hasActiveSimilarityQuery &&
+              serverFilterState &&
+              serverFilterState.meta.last_page > 1 && (
+                <Pagination
+                  meta={serverFilterState.meta}
+                  noun="studies"
+                  showGoToPage
+                  onPage={(nextPage) => updateParam("page", String(nextPage))}
                 />
               )}
           </section>

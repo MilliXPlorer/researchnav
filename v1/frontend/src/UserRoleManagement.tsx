@@ -20,6 +20,7 @@ import {
   Pagination,
   ResultsPerPage,
   SortableHeader,
+  ToastNotification,
 } from "./components";
 import { formatPhilippineDate } from "./dateTime";
 import { useDebouncedValue } from "./useDebouncedValue";
@@ -278,9 +279,10 @@ export default function UserRoleManagement({
         </div>
 
         {message && (
-          <p className="admin-success" role="status">
-            {message}
-          </p>
+          <ToastNotification
+            message={message}
+            onDismiss={() => setMessage("")}
+          />
         )}
         {error ? (
           <div className="admin-error" role="alert">

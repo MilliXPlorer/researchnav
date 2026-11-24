@@ -39,7 +39,12 @@ import {
   type RequestableRole,
   type SystemStatusResource,
 } from "./api";
-import { Button, Pagination, SortableHeader } from "./components";
+import {
+  Button,
+  Pagination,
+  SortableHeader,
+  ToastNotification,
+} from "./components";
 import { DatePickerInput } from "./dateControls";
 import { ConfirmDialog, Modal } from "./Modal";
 import ManageRepository from "./ManageRepository";
@@ -367,14 +372,11 @@ function AccessRequests() {
         }
       />
       {notice && (
-        <p
-          role="status"
-          className={
-            notice.includes("could not") ? "admin-error" : "admin-success"
-          }
-        >
-          {notice}
-        </p>
+        <ToastNotification
+          message={notice}
+          type={notice.includes("could not") ? "error" : "success"}
+          onDismiss={() => setNotice("")}
+        />
       )}
       <section className="panel-card admin-data-card access-requests-card">
         <div className="access-requests-toolbar">
@@ -806,14 +808,11 @@ function AccountProvisioning({
           </Button>
         </form>
         {notice && (
-          <p
-            role="status"
-            className={
-              notice.includes("provisioned") ? "admin-success" : "admin-error"
-            }
-          >
-            {notice}
-          </p>
+          <ToastNotification
+            message={notice}
+            type={notice.includes("provisioned") ? "success" : "error"}
+            onDismiss={() => setNotice("")}
+          />
         )}
       </section>
       {!embedded && (

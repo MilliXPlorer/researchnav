@@ -80,7 +80,29 @@ describe("SupportAssignmentCards", () => {
     expect(
       screen.getByRole("button", { name: "Pending Librarian" }),
     ).toBeDisabled();
-    expect(screen.getByText("Change requested")).toBeInTheDocument();
+    expect(screen.getByText("Assignment requested")).toBeInTheDocument();
+  });
+
+  it("shows the requested replacement while the current assignment remains active", () => {
+    renderCards([
+      activeEditor,
+      {
+        ...activeEditor,
+        id: 3,
+        user_id: "editor-b",
+        name: "Replacement Editor",
+        status: "requested",
+      },
+      activeLibrarian,
+    ]);
+
+    expect(screen.getByText("Replacement Editor")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Change requested · Editor With A Very Long Name remains active",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Pending Editor" })).toBeDisabled();
   });
 
   it("opens with all available accounts and waits for two characters before filtering", async () => {
@@ -119,6 +141,34 @@ describe("SupportAssignmentCards", () => {
         "Enter at least 2 characters to filter available accounts.",
       ),
     ).toHaveClass("support-assignment-helper");
+  });
+
+  it("opens Editor Change when an eligible account has no profile name", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        eligibleResponse([
+          {
+            id: "editor-without-name",
+            name: null as unknown as string,
+            email: "editor-without-name@example.test",
+            role: "research_editor",
+          },
+        ]),
+      ),
+    );
+    renderCards();
+
+    fireEvent.click(screen.getByRole("button", { name: "Change Editor" }));
+
+    expect(
+      await screen.findByRole("heading", { name: "Change editor" }),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByRole("option", {
+        name: /editor-without-name@example\.test/,
+      }),
+    ).toBeInTheDocument();
   });
 
   it("shows loading, results, clear control, keyboard selection, and enabled submit", async () => {

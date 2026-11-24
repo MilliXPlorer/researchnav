@@ -554,7 +554,7 @@ describe("AssignedResearchFolders", () => {
     expect(decline).toHaveTextContent("Decline");
     resolveResponse?.();
 
-    await waitFor(() => expect(decline).not.toBeDisabled());
+    expect(await screen.findByRole("status")).toHaveTextContent("Assignment request declined."); expect(decline).not.toBeInTheDocument();
   });
 
   it("does not treat pending adviser history as a support invitation", async () => {

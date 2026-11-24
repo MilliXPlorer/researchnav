@@ -481,6 +481,7 @@ export function ResultsPerPage({
           if (event.key !== "Enter") return;
           event.preventDefault();
           apply();
+          event.currentTarget.blur();
         }}
       />
       {error && (

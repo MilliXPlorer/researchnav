@@ -36,6 +36,10 @@ const roles: RoleConfig[] = [
 const pendingStatuses = new Set(["requested", "pending"]);
 const activeStatuses = new Set(["accepted", "confirmed", "active"]);
 
+function candidateName(candidate: EligibleSupportAccountResource) {
+  return candidate.name?.trim() || candidate.email;
+}
+
 function initials(name: string) {
   return name
     .split(/\s+/)
@@ -258,7 +262,7 @@ export default function SupportAssignmentCards({
             item.role,
             pendingStatuses,
           );
-          const name = current?.name ?? waiting?.name ?? "Not assigned";
+          const name = waiting?.name ?? current?.name ?? "Not assigned";
           const Icon = item.Icon;
           return (
             <article className="support-assignment-card" key={item.role}>
@@ -272,11 +276,13 @@ export default function SupportAssignmentCards({
                 <strong className="support-assignment-card-name" title={name}>
                   {name}
                 </strong>
-                <small>
-                  {waiting
-                    ? "Change requested"
-                    : current
-                      ? "Active"
+                  <small>
+                    {waiting
+                      ? current
+                        ? `Change requested · ${current.name ?? "Current assignment"} remains active`
+                        : "Assignment requested"
+                      : current
+                        ? "Active"
                       : "No active assignment"}
                 </small>
               </div>
@@ -429,10 +435,10 @@ export default function SupportAssignmentCards({
                             className="support-assignment-avatar"
                             aria-hidden="true"
                           >
-                            {initials(candidate.name)}
+                            {initials(candidateName(candidate))}
                           </span>
                           <span>
-                            <strong>{candidate.name}</strong>
+                            <strong>{candidateName(candidate)}</strong>
                             <small>{candidate.email}</small>
                           </span>
                           {selected?.id === candidate.id && (

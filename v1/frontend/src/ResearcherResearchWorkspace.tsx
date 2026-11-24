@@ -31,7 +31,7 @@ import {
   type ResearchRevisionResource,
   type SupportAssignmentResource,
 } from "./api";
-import { Button } from "./components";
+import { Button, ToastNotification } from "./components";
 import { ConfirmDialog, Modal } from "./Modal";
 import { ResearcherNewSubmission } from "./RoleSidebarPages";
 import ManuscriptFilePicker from "./ManuscriptFilePicker";
@@ -136,6 +136,7 @@ export default function ResearcherResearchWorkspace({
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [message, setMessage] = useState("");
+  const [supportNotification, setSupportNotification] = useState("");
   const [tab, setTab] = useState<ResearcherWorkspaceTab>(
     destinationTab ?? "overview",
   );
@@ -479,9 +480,17 @@ export default function ResearcherResearchWorkspace({
         </nav>
 
         {message && (
-          <p className="researcher-operation-message" role="status">
-            {message}
-          </p>
+          <ToastNotification
+            message={message}
+            type={message.includes("could not") ? "error" : "success"}
+            onDismiss={() => setMessage("")}
+          />
+        )}
+        {supportNotification && (
+          <ToastNotification
+            message={supportNotification}
+            onDismiss={() => setSupportNotification("")}
+          />
         )}
 
         {source === "mock" && (
@@ -680,7 +689,7 @@ export default function ResearcherResearchWorkspace({
               canManage={
                 source === "live" && !sectionErrors.includes("support")
               }
-              onNotify={setMessage}
+              onNotify={setSupportNotification}
               onRefreshAssignments={async () => {
                 const supportAssignments = await listResearchSupportAssignments(
                   research.id,

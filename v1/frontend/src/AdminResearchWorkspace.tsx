@@ -41,7 +41,7 @@ import {
 } from "./api";
 import ManuscriptFilePicker from "./ManuscriptFilePicker";
 import { PublicationYearInput } from "./dateControls";
-import { Button } from "./components";
+import { Button, ToastNotification } from "./components";
 import { instituteNames } from "./data";
 import PdfAnnotationWorkspace from "./PdfAnnotationWorkspace";
 import { SdgBadges, SdgSelector } from "./SdgMetadata";
@@ -563,12 +563,11 @@ export default function AdminResearchWorkspace({
         )}
       </header>
       {message && (
-        <p
-          className={`admin-operation-message is-${message.type}`}
-          role={message.type === "error" ? "alert" : "status"}
-        >
-          {message.text}
-        </p>
+        <ToastNotification
+          message={message.text}
+          type={message.type}
+          onDismiss={() => setMessage(null)}
+        />
       )}
 
       <section

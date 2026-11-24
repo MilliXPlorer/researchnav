@@ -39,6 +39,7 @@ import {
   Pagination,
   ResultsPerPage,
   SortableHeader,
+  ToastNotification,
 } from "./components";
 import { instituteNames, programsByInstitute } from "./data";
 import { formatPhilippineDateTime } from "./dateTime";
@@ -1325,9 +1326,10 @@ export default function ManageRepository({
           </Button>
         </div>
         {notice && (
-          <p role="status" className="admin-success manage-repository-notice">
-            {notice}
-          </p>
+          <ToastNotification
+            message={notice}
+            onDismiss={() => setNotice("")}
+          />
         )}
         {error ? (
           <div className="admin-error manage-repository-error" role="alert">

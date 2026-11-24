@@ -1682,7 +1682,7 @@ export function listAdminAuditLogs(
     sort?: "actor" | "action" | "subject" | "created_at";
     direction?: "asc" | "desc";
     page?: number;
-    per_page?: 10 | 25 | 50 | 100;
+    per_page?: number;
   } = {},
   fetcher: ApiFetch = globalThis.fetch,
 ): Promise<LaravelPaginatedResponse<AdminAuditLogResource>> {
@@ -1839,6 +1839,7 @@ export interface PublicRepositorySimilaritySearch {
   institute?: string;
   sdgIds?: number[];
   sort?: "relevance" | "newest" | "oldest";
+  perPage?: number;
 }
 
 export async function clearUserLogs(
@@ -1990,7 +1991,7 @@ export async function searchPublicResearch(
   filters: PublicResearchFilters = {},
   fetcher: ApiFetch = globalThis.fetch,
   signal?: AbortSignal,
-): Promise<ResearchRecord[]> {
+): Promise<LaravelPaginatedResponse<ResearchRecord>> {
   const params = new URLSearchParams();
   const append = (name: string, value: string | number | undefined) => {
     const normalized =
@@ -2007,24 +2008,32 @@ export async function searchPublicResearch(
   append("year_from", filters.yearFrom);
   append("year_to", filters.yearTo);
   params.set("per_page", String(filters.perPage ?? 50));
+  params.set("page", String(filters.page ?? 1));
+  const response = await apiRequest<{
+    data?: PublicResearchResource[];
+    links: LaravelPaginationLinks;
+    meta: LaravelPaginationMeta;
+  }>(`/api/repository?${params.toString()}`, { signal }, fetcher);
 
-  const records: ResearchRecord[] = [];
-  let next: string | null = `/api/repository?${params.toString()}`;
-  const maxPages = 100;
-
-  for (let page = 0; next && page < maxPages; page += 1) {
-    const response: {
-      data?: PublicResearchResource[];
-      links?: { next?: string | null };
-    } = await apiRequest<{
-      data?: PublicResearchResource[];
-      links?: { next?: string | null };
-    }>(next, { signal }, fetcher);
-    records.push(...(response.data ?? []).map(toResearchRecord));
-    next = normalizeNextPath(response.links?.next ?? null);
-  }
-
-  return records;
+  return {
+    data: (response.data ?? []).map(toResearchRecord),
+    links: response.links ?? {
+      first: null,
+      last: null,
+      prev: null,
+      next: null,
+    },
+    meta: response.meta ?? {
+      current_page: filters.page ?? 1,
+      from: response.data?.length ? 1 : null,
+      last_page: 1,
+      links: [],
+      path: "/api/repository",
+      per_page: filters.perPage ?? 50,
+      to: response.data?.length || null,
+      total: response.data?.length ?? 0,
+    },
+  };
 }
 
 export async function searchArchivedRoleRepository(
@@ -2073,6 +2082,7 @@ export async function searchPublicResearchBySimilarity(
     ...(input.institute ? { institute: input.institute } : {}),
     ...(input.sdgIds?.length ? { sdg_ids: input.sdgIds } : {}),
     ...(input.sort && input.sort !== "relevance" ? { sort: input.sort } : {}),
+    ...(input.perPage ? { per_page: input.perPage } : {}),
   };
   const response = await apiRequest<PublicRepositorySimilarityResponse>(
     "/api/repository/similarity",
@@ -2086,13 +2096,18 @@ export async function searchPublicResearchBySimilarity(
   const records = (response.data ?? []).map(toResearchRecord);
   const fallbackMeta: LaravelPaginationMeta = {
     current_page: input.page ?? 1,
-    from: records.length > 0 ? ((input.page ?? 1) - 1) * 10 + 1 : null,
+    from:
+      records.length > 0
+        ? ((input.page ?? 1) - 1) * (input.perPage ?? 10) + 1
+        : null,
     last_page: 1,
     links: [],
     path: "/api/repository/similarity",
-    per_page: 10,
+    per_page: input.perPage ?? 10,
     to:
-      records.length > 0 ? ((input.page ?? 1) - 1) * 10 + records.length : null,
+      records.length > 0
+        ? ((input.page ?? 1) - 1) * (input.perPage ?? 10) + records.length
+        : null,
     total: records.length,
   };
   return {

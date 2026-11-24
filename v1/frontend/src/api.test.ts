@@ -273,7 +273,7 @@ describe("public repository API", () => {
         sdgIds: [4, 13],
         year: 2024,
       }),
-    ).resolves.toMatchObject([{ id: "1" }]);
+    ).resolves.toMatchObject({ data: [{ id: "1" }] });
 
     const requested = new URL(requestedUrl, "http://researchnav.local");
     expect(requested.pathname).toBe("/api/repository");
