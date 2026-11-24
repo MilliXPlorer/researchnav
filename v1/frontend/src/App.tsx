@@ -46,7 +46,7 @@ export default function App({ initialState }: { initialState?: InitialState }) {
     ) &&
     (session?.role === "researcher" || session?.role === "research-office");
   const dashboardNavSlug = path.match(
-    /^\/app\/(?:admin|researcher|adviser|instructor|panel|statistician|coordinator|librarian|research-office|research_editor)\/([a-z0-9-]+)$/,
+    /^\/app\/(?:admin|researcher|adviser|instructor|panel|statistician|coordinator|librarian|research-office|research-editor)\/([a-z0-9-]+)$/,
   )?.[1];
   const instructorSectionRoute =
     session?.role === "instructor"

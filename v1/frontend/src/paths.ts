@@ -2,7 +2,7 @@
 export function isProtectedRoute(pathname: string): boolean {
   return (
     pathname === "/app" ||
-    /^\/app\/(?:admin|researcher|adviser|instructor|panel|statistician|coordinator|librarian|research-office|research_editor)\/[a-z0-9-]+$/.test(
+    /^\/app\/(?:admin|researcher|adviser|instructor|panel|statistician|coordinator|librarian|research-office|research-editor)\/[a-z0-9-]+$/.test(
       pathname,
     ) ||
     /^\/app\/instructor\/sections(?:\/\d+(?:\/projects\/\d+)?)?$/.test(
@@ -24,5 +24,5 @@ export function navItemPath(role: string, item: string): string {
     .replace(/&/g, "and")
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "");
-  return `/app/${role}/${slug}`;
+  return `/app/${role.replace(/_/g, '-')}/${slug}`;
 }

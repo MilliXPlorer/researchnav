@@ -3575,6 +3575,53 @@ describe("sign out middleware", () => {
       screen.queryByRole("heading", { name: /Find the study/ }),
     ).not.toBeInTheDocument();
   });
+
+  it.each(
+    roleConfigs.flatMap(({ id, nav }) =>
+      nav.map((item) => ({ role: id, item })),
+    ),
+  )("keeps $role sidebar destination $item working", async ({ role, item }) => {
+    window.history.replaceState({}, "", "/app");
+
+    const state: InitialState = {
+      ...authenticatedAppState,
+      session: {
+        status: "authenticated",
+        user: {
+          ...defaultUserSession,
+          role,
+          accessStatus: "active",
+          isAdmin: role === "admin",
+        },
+      },
+    };
+
+    render(<App initialState={state} />);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: item }),
+    );
+
+    if (item === "Similarity Check") {
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Title Checker" }),
+      );
+      expect(window.location.pathname).toBe(
+        `/app/${role}/similarity/title`,
+      );
+    }
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: item }),
+      ).toHaveClass("active");
+
+      expect(
+        screen.queryByRole("heading", { name: /Find the study/ }),
+      ).not.toBeInTheDocument();
+    });
+  });
+
   const signOutFetchMock = (logoutStatus: number) =>
     vi.fn(async (input: string | URL | Request) => {
       const path = String(input);
