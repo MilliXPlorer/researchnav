@@ -11,6 +11,7 @@ from typing import Any, NoReturn
 try:
     from .engine import (
         InvalidUploadedContentScope,
+        _uploaded_content_scope,
         uploaded_content_scope_diagnostic,
         InvalidWorkerInput,
         SimilarityCapacityExceeded,
@@ -20,6 +21,7 @@ try:
 except ImportError:  # Direct script execution from Laravel's fixed command.
     from engine import (  # type: ignore[import-not-found,no-redef]
         InvalidUploadedContentScope,
+        _uploaded_content_scope,
         uploaded_content_scope_diagnostic,
         InvalidWorkerInput,
         SimilarityCapacityExceeded,
@@ -179,6 +181,22 @@ def _scope_batch_payload(value: Any) -> list[dict[str, Any]]:
     return validated
 
 
+def _comparison_scopes_payload(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, dict) or set(value) != {"comparison_scopes"}:
+        raise InvalidWorkerInput("Invalid comparison scope payload.")
+    values = value["comparison_scopes"]
+    if not isinstance(values, list) or not 1 <= len(values) <= 11:
+        raise InvalidWorkerInput("Invalid comparison scopes.")
+    result = []
+    for item in values:
+        if (not isinstance(item, dict) or set(item) != {"id", "text"}
+                or not isinstance(item["id"], int) or not isinstance(item["text"], str)
+                or not item["text"].strip() or len(item["text"]) > MAX_CONTENT_LENGTH):
+            raise InvalidWorkerInput("Invalid comparison scope.")
+        result.append(item)
+    return result
+
+
 def _optional_fasttext_model() -> Any | None:
     """Load contextual support for search without making it a dependency."""
     model_path = os.environ.get("SIMILARITY_FASTTEXT_MODEL_PATH", "")
@@ -204,6 +222,7 @@ def main() -> None:
         value = json.loads(raw)
         is_scope_diagnostic = False
         is_scope_batch = False
+        is_comparison_scopes = False
         if isinstance(value, dict) and set(value) == {"query", "candidates"}:
             query, candidates = _query_payload(raw)
             is_public_query = True
@@ -225,6 +244,11 @@ def main() -> None:
             is_public_query = False
             is_uploaded_content = False
             is_scope_batch = True
+        elif isinstance(value, dict) and set(value) == {"comparison_scopes"}:
+            comparison_scopes = _comparison_scopes_payload(value)
+            is_public_query = False
+            is_uploaded_content = False
+            is_comparison_scopes = True
         elif isinstance(value, dict) and set(value) == {
             "uploaded_content",
             "candidates",
@@ -256,6 +280,22 @@ def main() -> None:
                         raise
                     batch_results.append({"status": "supporting", "chapters": []})
             results = {"results": batch_results}
+        elif is_comparison_scopes:
+            scopes = []
+            for item in comparison_scopes:
+                try:
+                    scope = _uploaded_content_scope(item["text"])
+                    scopes.append({
+                        "id": item["id"],
+                        "text": scope.text,
+                        "source_start": scope.source_start,
+                        "source_end": scope.source_end,
+                    })
+                except InvalidUploadedContentScope:
+                    # Upload scoring silently excludes malformed candidate
+                    # scopes; preserve that behavior for provenance collection.
+                    scopes.append({"id": item["id"], "text": None, "source_start": None, "source_end": None})
+            results = {"scopes": scopes}
         elif is_scope_diagnostic:
             results = uploaded_content_scope_diagnostic(query, require_chapter_one)
         elif is_public_query:
@@ -283,7 +323,7 @@ def main() -> None:
         _error("PROCESSING_FAILED", 4)
     except (TypeError, ValueError):
         _error("PROCESSING_FAILED", 4)
-    response = results if is_scope_diagnostic or is_scope_batch else {"results": results}
+    response = results if is_scope_diagnostic or is_scope_batch or is_comparison_scopes else {"results": results}
     sys.stdout.write(json.dumps(response, ensure_ascii=False, separators=(",", ":")))
     sys.stdout.flush()
 

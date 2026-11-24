@@ -156,6 +156,11 @@ _MAX_CONTENT_CORPUS_CHARACTERS = 100_000_000
 class _ChapterScope:
     text: str
     last_chapter: int
+    # Python string offsets into the original, un-normalized input.  The scope
+    # text can contain normalized/synthetic chapter markers, so callers must
+    # not attempt to rediscover this range by searching for it.
+    source_start: int
+    source_end: int
 
 
 try:
@@ -285,6 +290,9 @@ def _scope_from_matches(
     start, _ = starts[-1]
     included = [(start, 1)]
     previous = 1
+    # The scoring contract retains complete text after the selected Chapter 1
+    # sequence (including trailing material); the range must describe that
+    # exact input, rather than a rediscovered visual chapter slice.
     end = len(text)
     for match, number in headings:
         if match.start() <= start.start():
@@ -314,7 +322,7 @@ def _scope_from_matches(
     scoped = "".join(parts).strip()
     if not scoped:
         raise InvalidWorkerInput("No chapter content was detected.")
-    return _ChapterScope(scoped, included[-1][1])
+    return _ChapterScope(scoped, included[-1][1], start.start(), end)
 
 
 def _complete_scope_from_matches(text: str, matches: list[re.Match[str]]) -> _ChapterScope:
@@ -369,7 +377,7 @@ def _complete_scope_from_matches(text: str, matches: list[re.Match[str]]) -> _Ch
     content_after_heading = text[start.end() : boundary].strip(" \t\r\n:.-–—")
     if not scoped or not content_after_heading:
         raise InvalidWorkerInput("No chapter content was detected.")
-    return _ChapterScope(scoped, previous)
+    return _ChapterScope(scoped, previous, start.start(), len(text))
 
 
 def _scope_from_first_section_title(
@@ -393,7 +401,8 @@ def _scope_from_first_section_title(
     shifted_matches = list(_CHAPTER_HEADING.finditer(synthetic))
     if not any(match.start() >= title.start() + offset for match in shifted_matches):
         raise InvalidWorkerInput("Later chapter headings were not detected.")
-    return _complete_scope_from_matches(synthetic, shifted_matches)
+    scope = _complete_scope_from_matches(synthetic, shifted_matches)
+    return _ChapterScope(scope.text, scope.last_chapter, title.start(), len(text))
 
 
 def _chapter_scope(text: str) -> _ChapterScope:
@@ -520,7 +529,9 @@ def uploaded_content_scope_diagnostic(
                 raise InvalidUploadedContentScope("chapter_order_invalid")
             if not text[first.end() : boundary].strip(" \t\r\n:.-–—"):
                 raise InvalidUploadedContentScope("chapter_scope_empty")
-            scope = _ChapterScope(text[first.start() : boundary].strip(), bounded[-1][1])
+            scope = _ChapterScope(
+                text[first.start() : boundary].strip(), bounded[-1][1], first.start(), boundary
+            )
         scoped_text = scope.text
     chapters = []
     chapter_text = scope.text

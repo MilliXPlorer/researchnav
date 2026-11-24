@@ -74,6 +74,7 @@ import {
   ApiError,
   checkContentUploadSimilarity,
   checkTitleQuerySimilarity,
+  selectContentComparison,
   createInstructorSection,
   getCoordinatorProgramReport,
   getCoordinatorAssignmentStudies,
@@ -176,6 +177,10 @@ import {
   type ResearchDocumentSummaryResource,
   type ResearchPeopleResource,
   type StatisticianQueueItem,
+} from "./api";
+import type {
+  ContentComparisonPassage,
+  ContentComparisonSelectionResult,
 } from "./api";
 import ManuscriptFilePicker from "./ManuscriptFilePicker";
 import {
@@ -10007,12 +10012,35 @@ function ResearcherSimilarityCheck({
           ReturnType<typeof checkContentUploadSimilarity>
         >["diagnostics"];
         extractedText: string;
+        comparison: Awaited<
+          ReturnType<typeof checkContentUploadSimilarity>
+        >["comparison"];
+        candidateSelections: Awaited<
+          ReturnType<typeof checkContentUploadSimilarity>
+        >["candidateSelections"];
       }
     | { status: "error"; message: string }
   >({ status: "idle" });
   const [metadataResearchId, setMetadataResearchId] = useState<
     string | number | null
   >(null);
+  const [selectedMatchId, setSelectedMatchId] = useState<string | null>(null);
+  const [comparisonState, setComparisonState] = useState<
+    | { status: "idle" }
+    | { status: "loading"; candidateId: string }
+    | { status: "ready"; result: ContentComparisonSelectionResult }
+    | { status: "error"; candidateId: string; message: string }
+  >({ status: "idle" });
+  const [activePassage, setActivePassage] = useState(0);
+  const comparisonCache = useRef(
+    new Map<string, ContentComparisonSelectionResult>(),
+  );
+  const comparisonRequest = useRef<AbortController | null>(null);
+  const comparisonRequestId = useRef(0);
+  const selectedComparisonCandidate = useRef<string | null>(null);
+  const comparisonExpiryTimer = useRef<number | null>(null);
+  const sourcePanel = useRef<HTMLDivElement>(null);
+  const candidatePanel = useRef<HTMLDivElement>(null);
 
   const trimmed = draft.trim();
 
@@ -10024,6 +10052,11 @@ function ResearcherSimilarityCheck({
     }, 1_000);
     return () => window.clearInterval(timer);
   }, [state.status]);
+  useEffect(() => () => {
+    comparisonRequest.current?.abort();
+    comparisonCache.current.clear();
+    if (comparisonExpiryTimer.current !== null) window.clearTimeout(comparisonExpiryTimer.current);
+  }, []);
   const tooShort = trimmed.length > 0 && trimmed.length < 2;
   const canCheck =
     state.status !== "checking" &&
@@ -10035,6 +10068,14 @@ function ResearcherSimilarityCheck({
     if (!canCheck) return;
     setSelectedExtractedFile(null);
     setOpenFileDetails(null);
+    comparisonRequest.current?.abort();
+    comparisonRequestId.current += 1;
+    selectedComparisonCandidate.current = null;
+    if (comparisonExpiryTimer.current !== null) window.clearTimeout(comparisonExpiryTimer.current);
+    comparisonCache.current.clear();
+    setSelectedMatchId(null);
+    setComparisonState({ status: "idle" });
+    setActivePassage(0);
     setSubmitted(mode === "title" ? trimmed : (file?.name ?? "manuscript"));
     setCheckProgress(processingProgress(0));
     setState({ status: "checking" });
@@ -10043,41 +10084,52 @@ function ResearcherSimilarityCheck({
         ? checkTitleQuerySimilarity(trimmed)
         : checkContentUploadSimilarity(files);
     void request
-      .then((result) =>
-        setState(
-          mode === "title"
-            ? {
+      .then((result) => {
+        if (mode === "title") {
+          setState({
                 status: "ready",
                 matches: result as ResearchRecord[],
                 fileName: "",
                 diagnostics: [],
                 extractedText: "",
-              }
-            : {
+                comparison: null,
+                candidateSelections: {},
+          });
+          return;
+        }
+        const upload = result as Awaited<
+          ReturnType<typeof checkContentUploadSimilarity>
+        >;
+        setState({
                 status: "ready",
-                matches: (
-                  result as Awaited<
-                    ReturnType<typeof checkContentUploadSimilarity>
-                  >
-                ).matches,
-                fileName: (
-                  result as Awaited<
-                    ReturnType<typeof checkContentUploadSimilarity>
-                  >
-                ).fileName,
-                diagnostics: (
-                  result as Awaited<
-                    ReturnType<typeof checkContentUploadSimilarity>
-                  >
-                ).diagnostics,
-                extractedText: (
-                  result as Awaited<
-                    ReturnType<typeof checkContentUploadSimilarity>
-                  >
-                ).extractedText,
-              },
-        ),
-      )
+                matches: upload.matches,
+                fileName: upload.fileName,
+                diagnostics: upload.diagnostics,
+                extractedText: upload.extractedText,
+                comparison: upload.comparison,
+                candidateSelections: upload.candidateSelections,
+        });
+        if (upload.comparison?.expiresAt) {
+          const delay = Math.max(0, new Date(upload.comparison.expiresAt).getTime() - Date.now());
+          comparisonExpiryTimer.current = window.setTimeout(() => {
+            comparisonRequest.current?.abort();
+            comparisonRequestId.current += 1;
+            comparisonCache.current.clear();
+            selectedComparisonCandidate.current = null;
+            setComparisonState({ status: "idle" });
+            setSelectedMatchId(null);
+            setState((current) => current.status !== "ready" ? current : {
+              ...current,
+              extractedText: "",
+              diagnostics: current.diagnostics.map((item) => ({ ...item, extractedText: null })),
+              comparison: null,
+              candidateSelections: {},
+            });
+          }, delay);
+        }
+        const defaultId = upload.comparison?.defaultCandidateId;
+        if (defaultId) void loadComparison(defaultId, upload);
+      })
       .catch((requestError: unknown) =>
         setState({
           status: "error",
@@ -10085,6 +10137,88 @@ function ResearcherSimilarityCheck({
         }),
       );
   }
+
+  function loadComparison(
+    candidateId: string,
+    upload?: Awaited<ReturnType<typeof checkContentUploadSimilarity>>,
+  ) {
+    // Invalidate before *every* branch, including cache hits and unavailable
+    // selections: a fetch implementation may resolve after abort.
+    comparisonRequest.current?.abort();
+    const requestId = ++comparisonRequestId.current;
+    selectedComparisonCandidate.current = candidateId;
+    const comparison = upload?.comparison;
+    const selection = upload?.candidateSelections[candidateId];
+    const currentComparison =
+      comparison ??
+      (state.status === "ready" && "comparison" in state
+        ? state.comparison
+        : null);
+    const currentSelections =
+      upload?.candidateSelections ??
+      (state.status === "ready" && "candidateSelections" in state
+        ? state.candidateSelections
+        : {});
+    const currentSelection = selection ?? currentSelections[candidateId];
+    setSelectedMatchId(candidateId);
+    setActivePassage(0);
+    const cached = comparisonCache.current.get(candidateId);
+    if (cached) {
+      setComparisonState({ status: "ready", result: cached });
+      return;
+    }
+    if (!currentComparison || !currentSelection) {
+      setComparisonState({
+        status: "error",
+        candidateId,
+        message: "A text comparison is not available for this archived study.",
+      });
+      return;
+    }
+    const controller = new AbortController();
+    comparisonRequest.current = controller;
+    const correlation = crypto.randomUUID();
+    setComparisonState({ status: "loading", candidateId });
+    void selectContentComparison(
+      currentComparison.id,
+      candidateId,
+      currentSelection.token,
+      correlation,
+      globalThis.fetch,
+      controller.signal,
+    )
+      .then((result) => {
+        if (controller.signal.aborted || result.selectionCorrelation !== correlation
+          || requestId !== comparisonRequestId.current
+          || selectedComparisonCandidate.current !== candidateId)
+          return;
+        comparisonCache.current.set(candidateId, result);
+        setComparisonState({ status: "ready", result });
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted || requestId !== comparisonRequestId.current
+          || selectedComparisonCandidate.current !== candidateId) return;
+        setComparisonState({
+          status: "error",
+          candidateId,
+          message: comparisonSelectionError(error),
+        });
+      });
+  }
+
+  useEffect(() => {
+    if (comparisonState.status !== "ready") return;
+    const passage = comparisonState.result.passages[activePassage];
+    if (!passage) return;
+    const sourceMark = sourcePanel.current?.querySelector<HTMLElement>(
+      `[data-passage="source-${activePassage}"]`,
+    );
+    const candidateMark = candidatePanel.current?.querySelector<HTMLElement>(
+      `[data-passage="candidate-${activePassage}"]`,
+    );
+    sourceMark?.scrollIntoView?.({ block: "center" });
+    candidateMark?.scrollIntoView?.({ block: "center" });
+  }, [activePassage, comparisonState]);
 
   const scored =
     state.status === "ready"
@@ -10096,18 +10230,6 @@ function ResearcherSimilarityCheck({
           return percentage === null || Number(percentage) > 0;
         })
       : [];
-  const selectedDiagnostic =
-    state.status === "ready" && selectedExtractedFile !== null
-      ? state.diagnostics.find(
-          (diagnostic) => diagnostic.index === selectedExtractedFile,
-        )
-      : undefined;
-  const displayedExtractedText =
-    selectedDiagnostic?.extractedText ??
-    (state.status === "ready" ? state.extractedText : "");
-  const displayedExtractedFile = selectedDiagnostic
-    ? files[selectedDiagnostic.index]
-    : undefined;
   const reviewRequired = scored.filter(
     (match) => match.adviserReviewRequired === true,
   );
@@ -10333,8 +10455,8 @@ function ResearcherSimilarityCheck({
                   checker can only read selectable text.
                 </p>
                 <p>
-                  Your uploaded file is used only for this check and is not
-                  retained.
+                  Your raw upload is not retained. Extracted text is retained
+                  encrypted for up to 15 minutes only to show this comparison.
                 </p>
               </div>
               {fileError && (
@@ -10501,7 +10623,23 @@ function ResearcherSimilarityCheck({
                     const contentUnavailable =
                       match.scoreStatus === "content_unavailable" || !content;
                     return (
-                      <li key={match.id}>
+                      <li
+                        key={match.id}
+                        className={
+                          mode === "content" && selectedMatchId === String(match.id)
+                            ? "is-selected"
+                            : undefined
+                        }
+                      >
+                        {mode === "content" && (
+                          <button
+                            type="button"
+                            className="checker-match-select"
+                            aria-label={`Compare with ${match.title}`}
+                            aria-pressed={selectedMatchId === String(match.id)}
+                            onClick={() => loadComparison(String(match.id))}
+                          />
+                        )}
                         <span
                           className="checker-match-rank"
                           aria-label={`Rank ${index + 1}`}
@@ -10556,7 +10694,10 @@ function ResearcherSimilarityCheck({
                           className="icon-button checker-match-action"
                           aria-label={`Open metadata for ${match.title}`}
                           title="Open metadata"
-                          onClick={() => setMetadataResearchId(match.id)}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setMetadataResearchId(match.id);
+                          }}
                         >
                           <ExternalLink size={17} aria-hidden="true" />
                         </button>
@@ -10675,25 +10816,22 @@ function ResearcherSimilarityCheck({
               </p>
             </section>
           )}
-          {mode === "content" && displayedExtractedText && (
-            <section
-              className="panel-card content-check-full-text"
-              aria-labelledby="content-full-text-title"
-            >
-              <div className="admin-card-heading">
-                <div>
-                  <h2 id="content-full-text-title">
-                    Extracted manuscript text
-                  </h2>
-                  <p>
-                    {displayedExtractedFile
-                      ? `Extracted text from ${displayedExtractedFile.name}.`
-                      : "Full text assembled from the eligible files used in this comparison."}
-                  </p>
-                </div>
-              </div>
-              <pre>{displayedExtractedText}</pre>
-            </section>
+          {mode === "content" && scored.length > 0 && (
+            <SimilarityComparison
+              state={comparisonState}
+              activePassage={activePassage}
+              sourcePanel={sourcePanel}
+              candidatePanel={candidatePanel}
+              onPrevious={() => setActivePassage((value) => Math.max(0, value - 1))}
+              onNext={() =>
+                setActivePassage((value) =>
+                  comparisonState.status === "ready"
+                    ? Math.min(comparisonState.result.passages.length - 1, value + 1)
+                    : value,
+                )
+              }
+              onRetry={() => selectedMatchId && loadComparison(selectedMatchId)}
+            />
           )}
         </div>
       ) : null}
@@ -10705,6 +10843,185 @@ function ResearcherSimilarityCheck({
       )}
     </div>
   );
+}
+
+function SimilarityComparison({
+  state,
+  activePassage,
+  sourcePanel,
+  candidatePanel,
+  onPrevious,
+  onNext,
+  onRetry,
+}: {
+  state:
+    | { status: "idle" }
+    | { status: "loading"; candidateId: string }
+    | { status: "ready"; result: ContentComparisonSelectionResult }
+    | { status: "error"; candidateId: string; message: string };
+  activePassage: number;
+  sourcePanel: React.RefObject<HTMLDivElement | null>;
+  candidatePanel: React.RefObject<HTMLDivElement | null>;
+  onPrevious: () => void;
+  onNext: () => void;
+  onRetry: () => void;
+}) {
+  const result = state.status === "ready" ? state.result : null;
+  const selected = result?.selectedCandidate;
+  const passages = result?.passages ?? [];
+  const current = passages[activePassage];
+  const classification = classificationLabel(selected?.classification ?? null);
+
+  return (
+    <section
+      className="panel-card content-check-comparison"
+      aria-labelledby="similarity-comparison-title"
+    >
+      <div className="content-check-comparison-header">
+        <div>
+          <h2 id="similarity-comparison-title">Similarity Comparison</h2>
+          <p>Compare detected passages with the selected repository manuscript.</p>
+        </div>
+        {selected && (
+          <div className="content-check-comparison-controls">
+            <button type="button" onClick={onPrevious} disabled={activePassage <= 0}>
+              Previous Match
+            </button>
+            <strong aria-live="polite">
+              Match {passages.length ? activePassage + 1 : 0} of {passages.length}
+            </strong>
+            <button
+              type="button"
+              onClick={onNext}
+              disabled={!passages.length || activePassage >= passages.length - 1}
+            >
+              Next Match
+            </button>
+          </div>
+        )}
+      </div>
+      {selected && (
+        <dl className="content-check-selected-study">
+          <div><dt>Selected manuscript</dt><dd>{selected.title ?? "Untitled study"}</dd></div>
+          <div><dt>Study ID</dt><dd>{selected.id}</dd></div>
+          <div><dt>Year</dt><dd>{selected.publicationYear ?? "Unavailable"}</dd></div>
+          <div><dt>Classification</dt><dd>{classification ?? "Unavailable"}</dd></div>
+          <div><dt>Content similarity</dt><dd>{formatSimilarityPercentage(selected.overallSimilarityPercentage) ?? "Unavailable"}</dd></div>
+        </dl>
+      )}
+      <div className="content-check-comparison-legend" aria-label="Passage highlight legend">
+        <span><i className="comparison-highlight--exact" /> Exact text match</span>
+        <span><i className="comparison-highlight--partial" /> Partial wording match</span>
+      </div>
+      {state.status === "loading" ? (
+        <p className="admin-empty" role="status">Loading the selected repository manuscript...</p>
+      ) : state.status === "error" ? (
+        <div className="admin-error" role="alert">
+          <p>{state.message}</p>
+          <Button type="button" onClick={onRetry}>Retry comparison</Button>
+        </div>
+      ) : result ? (
+        <>
+          <div className="content-check-comparison-panels">
+            <ComparisonTextPanel
+              title="Uploaded Manuscript (Your File)"
+              text={result.sourceText}
+              passages={passages}
+              side="source"
+              activePassage={activePassage}
+              panelRef={sourcePanel}
+            />
+            <ComparisonTextPanel
+              title="Repository Manuscript (Matched File)"
+              subtitle={selected?.title ?? undefined}
+              text={result.candidateText}
+              passages={passages}
+              side="candidate"
+              activePassage={activePassage}
+              panelRef={candidatePanel}
+            />
+          </div>
+          {!passages.length ? (
+            <p className="admin-empty">No matching passages were detected for this repository manuscript.</p>
+          ) : current ? (
+            <div className="content-check-match-details">
+              <h3>Match Details</h3>
+              <dl>
+                <div><dt>Matched passage</dt><dd>{current.type === "exact" ? "Exact text match" : "Partial wording match"}</dd></div>
+                <div><dt>Location (your file)</dt><dd>{formatPassageLocation(current.source)}</dd></div>
+                <div><dt>Location (repository file)</dt><dd>{formatPassageLocation(current.candidate)}</dd></div>
+                {current.evidence_score !== undefined && (
+                  <div><dt>Passage similarity</dt><dd>{(current.evidence_score * 100).toFixed(2)}%</dd></div>
+                )}
+              </dl>
+            </div>
+          ) : null}
+        </>
+      ) : (
+        <p className="admin-empty">Select a repository match to compare text.</p>
+      )}
+    </section>
+  );
+}
+
+function ComparisonTextPanel({
+  title,
+  subtitle,
+  text,
+  passages,
+  side,
+  activePassage,
+  panelRef,
+}: {
+  title: string;
+  subtitle?: string;
+  text: string;
+  passages: ContentComparisonPassage[];
+  side: "source" | "candidate";
+  activePassage: number;
+  panelRef: React.RefObject<HTMLDivElement | null>;
+}) {
+  const ranges = passages
+    .map((passage, index) => ({ ...passage[side], type: passage.type, index }))
+    .sort((left, right) => left.start_offset - right.start_offset);
+  const content: React.ReactNode[] = [];
+  let offset = 0;
+  for (const range of ranges) {
+    if (range.start_offset > offset) content.push(text.slice(offset, range.start_offset));
+    content.push(
+      <mark
+        key={`${side}-${range.index}`}
+        data-passage={`${side}-${range.index}`}
+        className={`comparison-highlight--${range.type}${range.index === activePassage ? " comparison-highlight--current" : ""}`}
+        aria-label={`${range.type === "exact" ? "Exact" : "Partial"} match ${range.index + 1}`}
+      >
+        {text.slice(range.start_offset, range.end_offset)}
+      </mark>,
+    );
+    offset = range.end_offset;
+  }
+  content.push(text.slice(offset));
+  return (
+    <section className="content-check-comparison-panel" aria-label={title}>
+      <header><h3>{title}</h3>{subtitle && <p>{subtitle}</p>}</header>
+      <div ref={panelRef} className="content-check-comparison-scroll"><pre>{content}</pre></div>
+    </section>
+  );
+}
+
+function formatPassageLocation(location: ContentComparisonPassage["source"]) {
+  const chapter = location.chapter ? `Chapter ${location.chapter}, ` : "";
+  return `${chapter}${location.line_start === location.line_end ? `line ${location.line_start}` : `lines ${location.line_start}-${location.line_end}`}`;
+}
+
+function comparisonSelectionError(error: unknown) {
+  if (error instanceof ApiError) {
+    if (error.code === "CONTENT_COMPARISON_UNAVAILABLE")
+      return "This comparison has expired. Run the content check again to continue.";
+    if (error.code === "CONTENT_COMPARISON_CATALOG_CHANGED")
+      return "This repository manuscript changed after the check. Run the content check again.";
+  }
+  return "The selected manuscript comparison could not be loaded. Please try again.";
 }
 
 function diagnosticLabel(status: string, kind: string) {

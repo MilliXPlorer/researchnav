@@ -125,6 +125,15 @@ class AppServiceProvider extends ServiceProvider
                 Limit::perHour(60)->by($ipKey.':hour'),
             ];
         });
+        RateLimiter::for('similarity-content-comparison-selection', function (Request $request): array {
+            $actor = $request->attributes->get('current_user');
+            $userKey = $actor instanceof User ? 'user:'.$actor->id : 'user:'.$request->session()->get('user_id', $request->ip());
+
+            return [
+                Limit::perMinute(30)->by($userKey),
+                Limit::perMinute(90)->by('ip:'.$request->ip()),
+            ];
+        });
         RateLimiter::for('domain-mutations', fn (Request $request) => Limit::perMinute(30)->by((string) $request->ip()));
         RateLimiter::for('researcher-mutations', function (Request $request): array {
             $actor = $request->attributes->get('current_user');

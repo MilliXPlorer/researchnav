@@ -1,5 +1,6 @@
 <?php
 
+use App\Services\UploadedContentComparisonContext;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Schedule;
@@ -14,4 +15,9 @@ Schedule::command('repository:reindex-manuscripts --retry-failed')
 
 Schedule::command('repository:retry-private-file-deletions --limit=100')
     ->everyTenMinutes()
+    ->withoutOverlapping();
+
+Schedule::call(fn () => app(UploadedContentComparisonContext::class)->pruneExpired())
+    ->name('prune-uploaded-content-comparison-contexts')
+    ->everyMinute()
     ->withoutOverlapping();

@@ -1,6 +1,20 @@
 <?php
 
 $payload = json_decode(stream_get_contents(STDIN), true, 512, JSON_THROW_ON_ERROR);
+$comparisonScopes = $payload['comparison_scopes'] ?? null;
+if (is_array($comparisonScopes)) {
+    if (array_filter($comparisonScopes, fn (array $record): bool => str_contains((string) ($record['text'] ?? ''), 'WORKER_SCOPE_FAILURE')) !== []) {
+        echo json_encode(['error' => ['code' => 'PROCESSING_FAILED']], JSON_THROW_ON_ERROR);
+        exit(4);
+    }
+    echo json_encode(['scopes' => array_map(static fn (array $record): array => [
+        'id' => $record['id'],
+        'text' => $record['text'],
+        'source_start' => 0,
+        'source_end' => mb_strlen($record['text']),
+    ], $comparisonScopes)], JSON_THROW_ON_ERROR);
+    exit(0);
+}
 $scopeTexts = $payload['scope_texts'] ?? null;
 if (is_array($scopeTexts)) {
     $results = [];
@@ -66,7 +80,16 @@ if (array_key_exists('query', $payload) || array_key_exists('uploaded_content', 
 
         exit(3);
     }
-    $score = $secretWasPassed ? '1.000000000000' : '0.000000000000';
+    $score = array_key_exists('uploaded_content', $payload)
+        ? '0.500000000000'
+        : ($secretWasPassed ? '1.000000000000' : '0.000000000000');
+    $candidates = array_key_exists('uploaded_content', $payload)
+        ? array_map(static function (array $candidate): array {
+            $candidate['content'] = str_replace('WORKER_SCOPE_FAILURE', '', (string) ($candidate['content'] ?? ''));
+
+            return $candidate;
+        }, $payload['candidates'])
+        : $payload['candidates'];
     echo json_encode(['results' => array_map(static fn (array $candidate): array => [
         'matched_research_id' => $candidate['id'],
         'title_similarity_score' => $score,
@@ -74,7 +97,7 @@ if (array_key_exists('query', $payload) || array_key_exists('uploaded_content', 
         'matched_terms' => [],
         'fasttext_support_score' => null,
         ...(array_key_exists('uploaded_content', $payload) ? ['exact_content_match' => false] : []),
-    ], $payload['candidates'])], JSON_THROW_ON_ERROR);
+    ], $candidates)], JSON_THROW_ON_ERROR);
 
     exit(0);
 }

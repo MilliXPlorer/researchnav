@@ -313,6 +313,9 @@ Route::prefix('api')
             Route::post('similarity/query', [SimilarityController::class, 'query'])->middleware(['origin.allowed', 'throttle:similarity-query']);
             Route::post('similarity/content-query', [SimilarityController::class, 'contentQuery'])->middleware(['origin.allowed', 'throttle:similarity-query']);
             Route::post('similarity/content-upload', [SimilarityController::class, 'contentUpload'])->middleware(['origin.allowed', 'throttle:similarity-content-upload']);
+            Route::post('similarity/content-comparisons/{comparison}/selection', [SimilarityController::class, 'selectContentComparison'])
+                ->whereUuid('comparison')
+                ->middleware(['role:researcher,research-office', 'origin.allowed', 'throttle:similarity-content-comparison-selection']);
 
             Route::get('research/{researchDocument}/feedback', [FeedbackController::class, 'index']);
             Route::post('research/{researchDocument}/feedback', [FeedbackController::class, 'store'])->middleware(['origin.allowed', 'throttle:domain-mutations']);

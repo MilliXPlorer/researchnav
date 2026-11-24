@@ -300,8 +300,12 @@ describe("researcher similarity check", () => {
           contentBody = init?.body as FormData;
           return new Response(
             JSON.stringify({
-              data: [archived(1, "ARCHIVED MANUSCRIPT", "0.120000")],
               contract_version: "content-upload.v2",
+              comparison: {
+                id: "comparison-1",
+                default_candidate_id: 1,
+                expires_at: "2026-11-24T18:30:00Z",
+              },
               extracted_text: "CHAPTER 1\nExtracted manuscript content",
               file_name: "machine-learning.pdf",
               file_diagnostics: [
@@ -318,8 +322,37 @@ describe("researcher similarity check", () => {
                   extracted_text: "CHAPTER 1\nSelected file content",
                 },
               ],
+              data: [
+                {
+                  ...archived(1, "ARCHIVED MANUSCRIPT", "0.120000"),
+                  comparison: {
+                    id: "comparison-1",
+                    selection_token: "A".repeat(43),
+                    rank: 1,
+                  },
+                },
+              ],
             }),
             { headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (path.includes("/content-comparisons/comparison-1/selection")) {
+          return new Response(
+            JSON.stringify({
+              comparison_id: "comparison-1",
+              selection_correlation: JSON.parse(String(init?.body)).selection_correlation,
+              selected_candidate: {
+                id: 1,
+                title: "ARCHIVED MANUSCRIPT",
+                publication_year: 2026,
+                classification: "low",
+                overall_similarity_percentage: "23.44",
+                rank: 1,
+              },
+              source_text: "CHAPTER 1\nExtracted manuscript content",
+              candidate_text: "CHAPTER 1\nRepository manuscript content",
+              passages: [],
+            }),
           );
         }
         return new Response("{}", { status: 404 });
@@ -348,7 +381,7 @@ describe("researcher similarity check", () => {
     expect(
       await screen.findByText("Top Repository Matches"),
     ).toBeInTheDocument();
-    expect(screen.getByText("Content similarity")).toBeInTheDocument();
+    expect(screen.getAllByText("Content similarity")).not.toHaveLength(0);
     expect(
       screen.getByRole("heading", { name: "Files processed" }),
     ).toBeInTheDocument();
@@ -356,18 +389,12 @@ describe("researcher similarity check", () => {
     expect(screen.getByText("Included")).toBeInTheDocument();
     expect(screen.getAllByText("1")).not.toHaveLength(0);
     expect(
-      screen.getByRole("heading", { name: "Extracted manuscript text" }),
+      screen.getByRole("heading", { name: "Similarity Comparison" }),
     ).toBeInTheDocument();
     expect(
-      screen.getByText(/Extracted manuscript content/),
+      await screen.findByRole("region", { name: "Uploaded Manuscript (Your File)" }),
     ).toBeInTheDocument();
-    fireEvent.click(
-      screen.getByRole("button", { name: "machine-learning.pdf" }),
-    );
-    expect(screen.getByText(/Selected file content/)).toBeInTheDocument();
-    expect(
-      screen.getByText("Extracted text from machine-learning.pdf."),
-    ).toBeInTheDocument();
+    expect(screen.getByText(/Repository manuscript content/)).toBeInTheDocument();
   });
 
   it("uploads an ordered PDF folder as files[]", async () => {
@@ -403,6 +430,79 @@ describe("researcher similarity check", () => {
     const submittedBody = contentBody as FormData | null;
     expect(submittedBody?.get("mode")).toBe("folder");
     expect(submittedBody?.getAll("files[]")).toEqual(files);
+  });
+
+  it("selects repository matches without rerunning upload and navigates real passage ranges", async () => {
+    const uploadCalls: string[] = [];
+    const source = "CHAPTER 1\n😀 exact shared passage then partial source wording";
+    const candidate = "CHAPTER 1\nExact shared passage then partial candidate wording";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const path = String(input);
+        if (path === "/api/similarity/content-upload") {
+          uploadCalls.push(path);
+          return new Response(JSON.stringify({
+            data: [1, 2].map((id) => ({
+              ...archived(id, `MATCH ${id}`, id === 1 ? "0.550000" : "0.440000"),
+              comparison: { id: "comparison", selection_token: String(id).repeat(43), rank: id },
+            })),
+            extracted_text: source,
+            file_name: "paper.pdf",
+            file_diagnostics: [],
+            comparison: { id: "comparison", default_candidate_id: 1 },
+          }));
+        }
+        const id = path.includes("/selection")
+          ? JSON.parse(String(init?.body)).candidate_id
+          : 0;
+        return new Response(JSON.stringify({
+          comparison_id: "comparison",
+          selection_correlation: JSON.parse(String(init?.body)).selection_correlation,
+          selected_candidate: {
+            id,
+            title: `MATCH ${id}`,
+            publication_year: 2026,
+            classification: "moderate",
+            overall_similarity_percentage: id === 1 ? "55.00" : "44.00",
+            rank: id,
+          },
+          source_text: source,
+          candidate_text: candidate.replace("candidate", `candidate ${id}`),
+          passages: [
+            {
+              type: "exact",
+              source: { start_offset: 13, end_offset: 33, line_start: 2, line_end: 2, chapter: 1 },
+              candidate: { start_offset: 10, end_offset: 30, line_start: 2, line_end: 2, chapter: 1 },
+              evidence_score: 1,
+            },
+            {
+              type: "partial",
+              source: { start_offset: 39, end_offset: 61, line_start: 2, line_end: 2, chapter: 1 },
+              candidate: { start_offset: 36, end_offset: 61, line_start: 2, line_end: 2, chapter: 1 },
+              evidence_score: 0.75,
+            },
+          ],
+        }));
+      }),
+    );
+    renderCheck("content");
+    fireEvent.change(screen.getByLabelText("Manuscript file"), {
+      target: { files: [new File(["pdf"], "paper.pdf", { type: "application/pdf" })] },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Check content" }));
+
+    expect(await screen.findByText("Match 1 of 2")).toBeInTheDocument();
+    expect(screen.getAllByLabelText("Exact match 1")).toHaveLength(2);
+    expect(screen.getAllByLabelText("Partial match 2")).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "Next Match" }));
+    expect(screen.getByText("Match 2 of 2")).toBeInTheDocument();
+    expect(screen.getByText("75.00%")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Compare with MATCH 2" }));
+    expect(await screen.findByText("44.00%")).toBeInTheDocument();
+    expect(uploadCalls).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Compare with MATCH 2" })).toHaveAttribute("aria-pressed", "true");
   });
 
   it("shows details for only one processed file at a time", async () => {

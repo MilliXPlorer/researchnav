@@ -1804,6 +1804,12 @@ export interface PublicRepositorySimilarityResource extends PublicResearchResour
   score_status: "scored" | "content_unavailable" | null;
   /** Query terms shared with the archived title or indexed manuscript. */
   matched_terms?: string[] | null;
+  /** Private, short-lived capability returned only from a content upload. */
+  comparison?: {
+    id: string;
+    selection_token: string | null;
+    rank: number;
+  } | null;
 }
 
 export interface PublicRepositorySimilarityResponse {
@@ -1817,6 +1823,50 @@ export interface ContentUploadSimilarityResult {
   fileName: string;
   diagnostics: ContentUploadFileDiagnostic[];
   extractedText: string;
+  comparison: ContentComparisonContext | null;
+  candidateSelections: Record<string, ContentComparisonCandidateSelection>;
+}
+
+export interface ContentComparisonContext {
+  id: string;
+  expiresAt: string | null;
+  defaultCandidateId: string | null;
+}
+
+export interface ContentComparisonCandidateSelection {
+  token: string;
+  rank: number;
+}
+
+export interface ContentComparisonLocation {
+  start_offset: number;
+  end_offset: number;
+  line_start: number;
+  line_end: number;
+  chapter?: number;
+}
+
+export interface ContentComparisonPassage {
+  type: "exact" | "partial";
+  source: ContentComparisonLocation;
+  candidate: ContentComparisonLocation;
+  evidence_score?: number;
+}
+
+export interface ContentComparisonSelectionResult {
+  comparisonId: string;
+  selectionCorrelation: string;
+  selectedCandidate: {
+    id: string;
+    title: string | null;
+    publicationYear: number | null;
+    classification: "low" | "moderate" | "high" | null;
+    overallSimilarityPercentage: string | null;
+    rank: number;
+  };
+  sourceText: string;
+  candidateText: string;
+  passages: ContentComparisonPassage[];
 }
 
 export interface ContentUploadFileDiagnostic {
@@ -2173,6 +2223,11 @@ export async function checkContentUploadSimilarity(
     PublicRepositorySimilarityResponse & {
       file_name?: string;
       extracted_text?: string;
+      comparison?: {
+        id: string;
+        expires_at?: string | null;
+        default_candidate_id?: number | string | null;
+      } | null;
       file_diagnostics?: Array<{
         index: number;
         status: ContentUploadFileDiagnostic["status"];
@@ -2189,6 +2244,14 @@ export async function checkContentUploadSimilarity(
     "/api/similarity/content-upload",
     { method: "POST", body, signal },
     fetcher,
+  );
+  const candidateSelections = Object.fromEntries(
+    (response.data ?? []).flatMap((item) => {
+      const comparison = item.comparison;
+      return comparison?.selection_token
+        ? [[String(item.id), { token: comparison.selection_token, rank: comparison.rank }]]
+        : [];
+    }),
   );
   return {
     matches: (response.data ?? []).map(toResearchRecord),
@@ -2207,6 +2270,77 @@ export async function checkContentUploadSimilarity(
       extractedText: item.extracted_text ?? null,
     })),
     extractedText: response.extracted_text ?? "",
+    comparison: response.comparison
+      ? {
+          id: response.comparison.id,
+          expiresAt: response.comparison.expires_at ?? null,
+          defaultCandidateId:
+            response.comparison.default_candidate_id === null ||
+            response.comparison.default_candidate_id === undefined
+              ? null
+              : String(response.comparison.default_candidate_id),
+        }
+      : null,
+    candidateSelections,
+  };
+}
+
+/** Fetches the full, private passage comparison for one ranked upload result. */
+export async function selectContentComparison(
+  comparisonId: string,
+  candidateId: string | number,
+  selectionToken: string,
+  selectionCorrelation: string,
+  fetcher: ApiFetch = globalThis.fetch,
+  signal?: AbortSignal,
+): Promise<ContentComparisonSelectionResult> {
+  const response = await apiRequest<{
+    comparison_id: string;
+    selection_correlation: string;
+    selected_candidate: {
+      id: string | number;
+      title: string | null;
+      publication_year: number | null;
+      classification: "low" | "moderate" | "high" | null;
+      overall_similarity_percentage: string | null;
+      rank: number;
+    };
+    source_text: string;
+    candidate_text: string;
+    passages?: Array<{
+      type: "exact" | "partial";
+      source: ContentComparisonLocation;
+      candidate: ContentComparisonLocation;
+      evidence_score?: number;
+    }>;
+  }>(
+    `/api/similarity/content-comparisons/${encodeURIComponent(comparisonId)}/selection`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        candidate_id: Number(candidateId),
+        selection_token: selectionToken,
+        selection_correlation: selectionCorrelation,
+      }),
+      signal,
+    },
+    fetcher,
+  );
+  return {
+    comparisonId: response.comparison_id,
+    selectionCorrelation: response.selection_correlation,
+    selectedCandidate: {
+      id: String(response.selected_candidate.id),
+      title: response.selected_candidate.title,
+      publicationYear: response.selected_candidate.publication_year,
+      classification: response.selected_candidate.classification,
+      overallSimilarityPercentage:
+        response.selected_candidate.overall_similarity_percentage,
+      rank: response.selected_candidate.rank,
+    },
+    sourceText: response.source_text,
+    candidateText: response.candidate_text,
+    passages: response.passages ?? [],
   };
 }
 

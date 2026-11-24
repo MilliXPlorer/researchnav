@@ -150,24 +150,28 @@ class SimilarityProcessRunner implements SimilarityProcess
     /** @param list<string> $uploadedFileHashes */
     public function runUploadedContentQuery(string $uploadedContent, Collection $candidates, array $uploadedFileHashes = []): array
     {
+        $candidateContent = [];
+        $projections = app(ManuscriptSearchProjectionService::class);
+        foreach ($candidates as $candidate) {
+            $projection = $candidate->manuscriptSearchDocument;
+            $hasExactSource = $projections->hasCurrentSourceHash($candidate, $uploadedFileHashes);
+            $hasCurrentFiles = $candidate->files->contains(
+                fn ($file): bool => $file->is_current && $file->document_type === 'final_manuscript',
+            );
+            $current = ! $hasCurrentFiles || $projections->isCurrentReadyProjection($candidate, $projection);
+            $candidateContent[(int) $candidate->id] = $current
+                ? $projection->body_text
+                : ($hasExactSource ? $projections->currentCanonicalText($candidate) : null);
+        }
         $decoded = $this->execute([
             'uploaded_content' => $uploadedContent,
-            'candidates' => $candidates->map(function (ResearchDocument $candidate) use ($uploadedFileHashes): array {
-                $projection = $candidate->manuscriptSearchDocument;
-                $projections = app(ManuscriptSearchProjectionService::class);
-                $hasExactSource = $projections->hasCurrentSourceHash($candidate, $uploadedFileHashes);
-                $hasCurrentFiles = $candidate->files->contains(
-                    fn ($file): bool => $file->is_current && $file->document_type === 'final_manuscript',
-                );
-                $current = ! $hasCurrentFiles || $projections->isCurrentReadyProjection($candidate, $projection);
-                $content = $current ? $projection->body_text : ($hasExactSource ? $projections->currentCanonicalText($candidate) : null);
-
-                return ['id' => (int) $candidate->id, 'title' => $candidate->title, 'content' => $content];
+            'candidates' => $candidates->map(function (ResearchDocument $candidate) use ($candidateContent): array {
+                return ['id' => (int) $candidate->id, 'title' => $candidate->title, 'content' => $candidateContent[(int) $candidate->id] ?? null];
             })->filter(fn (array $candidate): bool => is_string($candidate['content']) && trim($candidate['content']) !== '')->values()->all(),
         ]);
         $policy = $this->policy ?? app(SimilarityScorePolicy::class);
 
-        return collect($this->validateUploadedContentOutput($decoded, $candidates))
+        $ranked = collect($this->validateUploadedContentOutput($decoded, $candidates))
             ->map(function (array $result) use ($policy): array {
                 $score = $result['content_similarity_score'];
                 if ($result['exact_content_match']) {
@@ -195,6 +199,87 @@ class SimilarityProcessRunner implements SimilarityProcess
             ])
             ->values()
             ->all();
+        $scoredBodies = [];
+        foreach ($ranked as $result) {
+            $id = (int) $result['matched_research_id'];
+            if (is_string($candidateContent[$id] ?? null)) {
+                $scoredBodies[$id] = $candidateContent[$id];
+            }
+        }
+        // Provenance is a best-effort, post-score enhancement. A second worker
+        // failure must not discard an already validated global ranking.
+        try {
+            if (config('researchnav.similarity.comparison_scope_failure_for_testing')) {
+                throw new SimilarityProcessException('Simulated comparison scope failure.');
+            }
+            $scopes = $this->uploadedComparisonScopes($uploadedContent, $scoredBodies);
+        } catch (\Throwable) {
+            return $ranked;
+        }
+
+        return array_map(function (array $result) use ($scoredBodies, $scopes, $uploadedContent): array {
+            $id = (int) $result['matched_research_id'];
+            $body = $scoredBodies[$id] ?? null;
+            $scope = $scopes['candidates'][$id] ?? null;
+            if (! is_string($body) || ! is_array($scope)) {
+                return $result;
+            }
+
+            return $result + ['comparison_provenance' => [
+                'source_body_sha256' => hash('sha256', $uploadedContent),
+                'source_scope' => $scopes['source']['text'],
+                'source_scope_sha256' => hash('sha256', $scopes['source']['text']),
+                'source_scope_start' => $scopes['source']['start'],
+                'source_scope_end' => $scopes['source']['end'],
+                'candidate_body_sha256' => hash('sha256', $body),
+                // Retained only by the encrypted, user-scoped context; never
+                // serialized in the score response.
+                'candidate_body' => $body,
+                'candidate_scope' => $scope['text'],
+                'candidate_scope_sha256' => hash('sha256', $scope['text']),
+                'candidate_scope_start' => $scope['start'],
+                'candidate_scope_end' => $scope['end'],
+            ]];
+        }, $ranked);
+    }
+
+    /** @param array<int, string> $candidateBodies
+     * @return array{source: array{text: string, start: int, end: int}, candidates: array<int, array{text: string, start: int, end: int}>}
+     */
+    private function uploadedComparisonScopes(string $source, array $candidateBodies): array
+    {
+        $records = [['id' => 0, 'text' => $source]];
+        foreach ($candidateBodies as $id => $body) {
+            $records[] = ['id' => $id, 'text' => $body];
+        }
+        $decoded = $this->execute(['comparison_scopes' => $records]);
+        if (array_keys($decoded) !== ['scopes'] || ! is_array($decoded['scopes']) || count($decoded['scopes']) !== count($records)) {
+            throw new SimilarityProcessException('Similarity comparison provenance is invalid.');
+        }
+        $scopes = [];
+        foreach ($decoded['scopes'] as $scope) {
+            if (! is_array($scope) || array_keys($scope) !== ['id', 'text', 'source_start', 'source_end'] || ! is_int($scope['id'])
+                || ($scope['text'] !== null && ! is_string($scope['text']))
+                || ($scope['source_start'] !== null && ! is_int($scope['source_start']))
+                || ($scope['source_end'] !== null && ! is_int($scope['source_end']))) {
+                throw new SimilarityProcessException('Similarity comparison provenance is invalid.');
+            }
+            $original = $scope['id'] === 0 ? $source : ($candidateBodies[$scope['id']] ?? null);
+            if ($scope['text'] === null || ! is_string($original)
+                || ! is_int($scope['source_start']) || ! is_int($scope['source_end'])
+                || $scope['source_start'] < 0 || $scope['source_end'] <= $scope['source_start']
+                || $scope['source_end'] > mb_strlen($original)) {
+                $scopes[$scope['id']] = null;
+
+                continue;
+            }
+            $scopes[$scope['id']] = ['text' => $scope['text'], 'start' => $scope['source_start'], 'end' => $scope['source_end']];
+        }
+        if (! is_array($scopes[0] ?? null)) {
+            throw new SimilarityProcessException('Similarity comparison provenance is unavailable.');
+        }
+
+        return ['source' => $scopes[0], 'candidates' => array_filter($scopes, fn ($value, $id): bool => $id !== 0 && is_array($value), ARRAY_FILTER_USE_BOTH)];
     }
 
     /** @return list<int> */
@@ -709,6 +794,9 @@ class SimilarityProcessRunner implements SimilarityProcess
         $environment['SIMILARITY_MAXIMUM_CANDIDATES'] = (string) $this->maximumCandidates();
         $environment['SIMILARITY_MAXIMUM_INPUT_BYTES'] = (string) $this->maximumInputBytes();
         $environment['SIMILARITY_MAXIMUM_CONTENT_CHARACTERS'] = (string) $this->maximumContentCharacters();
+        // Scope provenance can contain Unicode from the original manuscript;
+        // Windows' inherited console encoding is not a safe transport encoding.
+        $environment['PYTHONUTF8'] = '1';
 
         return $environment;
     }

@@ -2,13 +2,21 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Requests\ContentComparisonSelectionRequest;
 use App\Http\Requests\ContentUploadSimilarityRequest;
 use App\Http\Requests\PublicRepositorySimilarityRequest;
 use App\Http\Requests\RunSimilarityCheckRequest;
 use App\Http\Resources\PublicRepositorySimilarityResource;
 use App\Http\Resources\SimilarityResultResource;
 use App\Models\ResearchDocument;
+use App\Models\User;
+use App\Policies\DocumentFilePolicy;
 use App\Policies\ResearchDocumentPolicy;
+use App\Services\AuditService;
+use App\Services\ContentComparisonCapacityException;
+use App\Services\ContentComparisonContextUnavailableException;
+use App\Services\PassageLocator;
+use App\Services\PublicManuscriptAvailability;
 use App\Services\PublicRepositorySimilarityCapacityException;
 use App\Services\PublicRepositorySimilarityCatalogChangedException;
 use App\Services\PublicRepositorySimilarityService;
@@ -17,6 +25,7 @@ use App\Services\SimilarityService;
 use App\Services\SimilarityUnavailableException;
 use App\Services\UploadedContentChapterOneNotFoundException;
 use App\Services\UploadedContentChapterOrderException;
+use App\Services\UploadedContentComparisonContext;
 use App\Services\UploadedContentEmptyScopeException;
 use App\Services\UploadedContentInvalidScopeException;
 use App\Services\UploadedContentSimilarityService;
@@ -92,20 +101,56 @@ class SimilarityController extends DomainController
         }
     }
 
-    public function contentUpload(ContentUploadSimilarityRequest $request, UploadedContentSimilarityService $service)
-    {
+    public function contentUpload(
+        ContentUploadSimilarityRequest $request,
+        UploadedContentSimilarityService $service,
+        UploadedContentComparisonContext $contexts,
+    ) {
         set_time_limit((int) config('researchnav.similarity.timeout_seconds') + 30);
 
         try {
             $uploads = $request->hasFile('files') ? $request->file('files') : [$request->file('file')];
             $result = $service->compare($uploads);
 
-            return response()->json([
+            $rows = PublicRepositorySimilarityResource::collection($result['matches'])->resolve($request);
+            $actor = $this->actor($request);
+            if (! $actor instanceof User) {
+                return response()->json(['error' => 'AUTHENTICATION_REQUIRED'], 401);
+            }
+            // Comparison evidence is optional enhancement. It must never turn a
+            // successful global score into an error merely because its temporary
+            // encrypted context could not be created.
+            try {
+                $comparison = $contexts->create($actor, $result['extracted_text'], $result['matches'], $rows);
+            } catch (ContentComparisonContextUnavailableException) {
+                $comparison = null;
+            }
+            if ($comparison !== null) {
+                foreach ($rows as $rank => &$row) {
+                    if (! is_array($row)) {
+                        continue;
+                    }
+                    $candidateId = (int) $row['id'];
+                    $row['comparison'] = [
+                        'id' => $comparison['id'],
+                        'selection_token' => $comparison['selections'][$candidateId] ?? null,
+                        'rank' => $rank + 1,
+                    ];
+                }
+                unset($row);
+            }
+
+            return $this->privateResponse([
                 'contract_version' => 'content-upload.v2',
-                'data' => PublicRepositorySimilarityResource::collection($result['matches'])->resolve($request),
+                'data' => $rows,
                 'file_name' => count($uploads) === 1 ? $uploads[0]->getClientOriginalName() : count($uploads).' PDF files',
                 'file_diagnostics' => $result['diagnostics'],
                 'extracted_text' => $result['extracted_text'],
+                'comparison' => $comparison === null ? null : [
+                    'id' => $comparison['id'],
+                    'expires_at' => $comparison['expires_at'],
+                    'default_candidate_id' => $comparison['default_candidate_id'],
+                ],
             ]);
         } catch (UploadedContentUnreadableException) {
             return response()->json(['error' => 'CONTENT_UPLOAD_PDF_TEXT_UNREADABLE'], 422);
@@ -126,5 +171,129 @@ class SimilarityController extends DomainController
         } catch (SimilarityProcessException) {
             return response()->json(['error' => 'SIMILARITY_PROCESS_FAILED'], 502);
         }
+    }
+
+    public function selectContentComparison(
+        ContentComparisonSelectionRequest $request,
+        string $comparison,
+        UploadedContentComparisonContext $contexts,
+        PassageLocator $locator,
+        PublicManuscriptAvailability $manuscripts,
+    ) {
+        set_time_limit(max(1, (int) config('researchnav.similarity.comparison_timeout_seconds')) + 5);
+        $actor = $this->actor($request);
+        if (! $actor instanceof User) {
+            return $this->privateResponse(['error' => 'AUTHENTICATION_REQUIRED'], 401);
+        }
+        $context = $contexts->get($actor, $comparison);
+        if ($context['state'] !== 'ready') {
+            return $this->privateResponse(['error' => 'CONTENT_COMPARISON_UNAVAILABLE'], 410);
+        }
+
+        $payload = $context['payload'];
+        $candidateId = (int) $request->integer('candidate_id');
+        $selection = $payload['candidates'][(string) $candidateId] ?? null;
+        if (! is_array($selection)
+            || ! is_string($selection['token'] ?? null)
+            || ! hash_equals($selection['token'], $request->string('selection_token')->toString())) {
+            return $this->privateResponse(['error' => 'CONTENT_COMPARISON_SELECTION_INVALID'], 403);
+        }
+
+        try {
+            $candidate = ResearchDocument::query()
+                ->with(['authors', 'sdgs', 'files', 'manuscriptSearchDocument'])
+                ->whereKey($candidateId)
+                ->whereNull('deleted_at')
+                ->whereIn('submission_status', ['approved', 'archived'])
+                ->where('archive_status', 'archived')
+                ->where('visibility', 'public')
+                ->first();
+            $projection = $candidate?->manuscriptSearchDocument;
+            $catalogIsCurrent = $candidate instanceof ResearchDocument
+                && isset($selection['snapshot'])
+                && $contexts->snapshot($candidate) === $selection['snapshot'];
+        } catch (\Throwable) {
+            return $this->privateResponse(['error' => 'CONTENT_COMPARISON_UNAVAILABLE'], 503);
+        }
+        if (! $catalogIsCurrent) {
+            return $this->privateResponse(['error' => 'CONTENT_COMPARISON_CATALOG_CHANGED'], 409);
+        }
+
+        $sourceText = $payload['source_text'] ?? null;
+        // The encrypted context is the exact body passed to the scoring worker.
+        // A currently stale projection may not reproduce it, even when its file
+        // snapshot remains authorized and unchanged.
+        $candidateText = $selection['candidate_body'] ?? null;
+        if (! is_string($sourceText) || ! is_string($candidateText)
+            || ! hash_equals((string) ($payload['source_body_sha256'] ?? ''), hash('sha256', $sourceText))
+            || ! hash_equals((string) ($selection['candidate_body_sha256'] ?? ''), hash('sha256', $candidateText))
+            || ! hash_equals((string) ($payload['source_scope_sha256'] ?? ''), hash('sha256', (string) ($payload['source_scope'] ?? '')))
+            || ! hash_equals((string) ($selection['candidate_scope_sha256'] ?? ''), hash('sha256', (string) ($selection['candidate_scope'] ?? '')))
+            || ! $this->validScopeRange($sourceText, $payload['source_scope_start'] ?? null, $payload['source_scope_end'] ?? null)
+            || ! $this->validScopeRange($candidateText, $selection['candidate_scope_start'] ?? null, $selection['candidate_scope_end'] ?? null)) {
+            return $this->privateResponse(['error' => 'CONTENT_COMPARISON_UNAVAILABLE'], 503);
+        }
+        $file = $manuscripts->availableFiles($candidate)->first();
+        if ($file === null) {
+            return $this->privateResponse(['error' => 'CONTENT_COMPARISON_MANUSCRIPT_UNAVAILABLE'], 404);
+        }
+        $file->setRelation('researchDocument', $candidate);
+        if (! (new DocumentFilePolicy)->view($actor, $file)) {
+            return $this->privateResponse(['error' => 'CONTENT_COMPARISON_MANUSCRIPT_UNAVAILABLE'], 403);
+        }
+
+        try {
+            $passages = $locator->locateScoped(
+                $sourceText,
+                $candidateText,
+                (int) $payload['source_scope_start'],
+                (int) $payload['source_scope_end'],
+                (int) $selection['candidate_scope_start'],
+                (int) $selection['candidate_scope_end'],
+            );
+        } catch (ContentComparisonCapacityException) {
+            return $this->privateResponse(['error' => 'CONTENT_COMPARISON_CAPACITY_EXCEEDED'], 503);
+        } catch (ContentComparisonContextUnavailableException) {
+            return $this->privateResponse(['error' => 'CONTENT_COMPARISON_UNAVAILABLE'], 503);
+        }
+        app(AuditService::class)->log($actor, 'CATALOG_DOCUMENT_COMPARED', $file, 'Compared an archived catalog manuscript.', $request);
+
+        return $this->privateResponse([
+            'contract_version' => 'content-comparison-selection.v1',
+            'offset_unit' => 'utf16_code_unit',
+            'end_offset_exclusive' => true,
+            'comparison_id' => $comparison,
+            'selection_correlation' => $request->string('selection_correlation')->toString(),
+            'selected_source' => [
+                'id' => $comparison,
+                'type' => 'uploaded_content',
+            ],
+            'selected_study' => [
+                'id' => $selection['study']['id'] ?? $candidateId,
+                'rank' => $selection['rank'],
+            ],
+            'selected_candidate' => [
+                'id' => $selection['study']['id'] ?? $candidateId,
+                'title' => $selection['study']['title'] ?? null,
+                'publication_year' => $selection['study']['publication_year'] ?? null,
+                'classification' => $selection['study']['classification'] ?? null,
+                'overall_similarity_percentage' => $selection['study']['overall_similarity_percentage'] ?? null,
+                'rank' => $selection['rank'],
+            ],
+            'source_text' => $sourceText,
+            'candidate_text' => $candidateText,
+            'passages' => $passages,
+        ]);
+    }
+
+    /** @param array<string, mixed> $data */
+    private function privateResponse(array $data, int $status = 200)
+    {
+        return response()->json($data, $status)->header('Cache-Control', 'private, no-store, max-age=0');
+    }
+
+    private function validScopeRange(string $text, mixed $start, mixed $end): bool
+    {
+        return is_int($start) && is_int($end) && $start >= 0 && $end > $start && $end <= mb_strlen($text);
     }
 }

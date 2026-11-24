@@ -66,6 +66,16 @@ return [
         'maximum_input_bytes' => (int) env('SIMILARITY_MAXIMUM_INPUT_BYTES', 268435456),
         'maximum_output_bytes' => (int) env('SIMILARITY_MAXIMUM_OUTPUT_BYTES', 2097152),
         'upload_text_cache_ttl_seconds' => (int) env('SIMILARITY_UPLOAD_TEXT_CACHE_TTL_SECONDS', 900),
+        'comparison_context_maximum_per_user' => (int) env('SIMILARITY_COMPARISON_CONTEXT_MAXIMUM_PER_USER', 5),
+        'comparison_context_maximum_global' => (int) env('SIMILARITY_COMPARISON_CONTEXT_MAXIMUM_GLOBAL', 500),
+        'comparison_context_maximum_user_bytes' => (int) env('SIMILARITY_COMPARISON_CONTEXT_MAXIMUM_USER_BYTES', 20971520),
+        'comparison_context_maximum_global_bytes' => (int) env('SIMILARITY_COMPARISON_CONTEXT_MAXIMUM_GLOBAL_BYTES', 268435456),
+        // Evidence is calculated over the complete chapter scope used by the
+        // upload scorer.  Do not truncate it: reject work that exceeds these
+        // bounded limits instead.
+        'comparison_maximum_characters' => (int) env('SIMILARITY_COMPARISON_MAXIMUM_CHARACTERS', 2000000),
+        'comparison_maximum_tokens' => (int) env('SIMILARITY_COMPARISON_MAXIMUM_TOKENS', 100000),
+        'comparison_timeout_seconds' => (int) env('SIMILARITY_COMPARISON_TIMEOUT_SECONDS', 10),
     ],
     'manuscript_search' => [
         // The worker receives one verified canonical private-disk path by argv.

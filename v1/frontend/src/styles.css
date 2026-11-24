@@ -4390,6 +4390,82 @@ p {
   scrollbar-width: thin;
   scrollbar-color: var(--moss-bright) transparent;
 }
+.content-check-comparison {
+  grid-column: 1 / -1;
+  height: auto;
+}
+.content-check-comparison-header {
+  display: flex;
+  justify-content: space-between;
+  gap: 20px;
+  align-items: flex-start;
+}
+.content-check-comparison-header h2,
+.content-check-match-details h3 {
+  margin: 0;
+  color: var(--canopy);
+  font-family: var(--serif);
+}
+.content-check-comparison-header p { margin: 5px 0 0; color: var(--slate); }
+.content-check-comparison-controls { display: flex; gap: 10px; align-items: center; }
+.content-check-comparison-controls button {
+  min-height: 38px;
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--canopy);
+  background: var(--paper);
+  cursor: pointer;
+}
+.content-check-comparison-controls button:disabled { opacity: 0.45; cursor: default; }
+.content-check-selected-study {
+  display: grid;
+  grid-template-columns: minmax(220px, 2fr) repeat(4, minmax(100px, 1fr));
+  gap: 10px;
+  margin: 16px 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--mist);
+}
+.content-check-selected-study div { min-width: 0; }
+.content-check-selected-study dt { color: var(--slate); font-size: 9px; text-transform: uppercase; }
+.content-check-selected-study dd { margin: 3px 0 0; overflow-wrap: anywhere; font-size: 11px; font-weight: 700; }
+.content-check-comparison-legend { display: flex; justify-content: flex-end; gap: 20px; margin: 10px 0; font-size: 10px; font-weight: 700; }
+.content-check-comparison-legend span { display: flex; gap: 7px; align-items: center; }
+.content-check-comparison-legend i { width: 25px; height: 14px; border-radius: 4px; }
+.content-check-comparison-panels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+.content-check-comparison-panel { min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.content-check-comparison-panel > header { min-height: 54px; padding: 10px 16px; color: #fff; background: var(--canopy); }
+.content-check-comparison-panel h3 { margin: 0; font-size: 13px; }
+.content-check-comparison-panel header p { margin: 3px 0 0; overflow: hidden; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.content-check-comparison-scroll { height: min(520px, 58vh); overflow: auto; scrollbar-gutter: stable; }
+.content-check-comparison-scroll pre { margin: 0; padding: 18px; color: var(--ink); background: #fbfcfb; font: 12px/1.75 var(--mono); overflow-wrap: anywhere; white-space: pre-wrap; }
+.comparison-highlight--exact { background: #ffe467; color: inherit; }
+.comparison-highlight--partial { background: #ffd1ad; color: inherit; }
+.comparison-highlight--current { outline: 2px solid var(--moss); outline-offset: 2px; }
+.content-check-match-details { margin-top: 12px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--mist); }
+.content-check-match-details dl { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 8px 0 0; }
+.content-check-match-details dt { color: var(--slate); font-size: 9px; }
+.content-check-match-details dd { margin: 3px 0 0; font-size: 11px; font-weight: 700; }
+.checker-match-list > li { position: relative; }
+.checker-match-list > li.is-selected { border-color: var(--moss-bright); background: #edf8f0; box-shadow: inset 3px 0 var(--moss); }
+.checker-match-select { position: absolute; inset: 0 50px 0 0; z-index: 1; border: 0; background: transparent; cursor: pointer; }
+.checker-match-copy, .checker-match-rank, .checker-match-score, .checker-match-action { position: relative; z-index: 2; pointer-events: none; }
+.checker-match-action { pointer-events: auto; }
+.checker-match-select:focus-visible { outline: 3px solid var(--moss-bright); outline-offset: -3px; }
+@media (max-width: 900px) {
+  .content-check-comparison-panels { grid-template-columns: 1fr; }
+  .content-check-selected-study { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .content-check-match-details dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 700px) {
+  .content-check-comparison-header { display: grid; }
+  .content-check-comparison-controls { flex-wrap: wrap; }
+  .content-check-comparison-controls button { min-height: 44px; }
+  .content-check-selected-study, .content-check-match-details dl { grid-template-columns: 1fr; }
+  .content-check-comparison-scroll { height: min(420px, 55vh); }
+}
 .content-check-ranking,
 .content-check-extraction {
   height: 100%;
