@@ -9,15 +9,21 @@ import secrets
 import signal
 import threading
 import time
-from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
 import fasttext
 
+from repository_vector_cache import RepositoryVectorCache
 from cli import MAX_INPUT_BYTES, _uploaded_content_payload
-from engine import InvalidUploadedContentScope, InvalidWorkerInput, SimilarityCapacityExceeded, compare_query
+from engine import (
+    InvalidUploadedContentScope,
+    InvalidWorkerInput,
+    SimilarityCapacityExceeded,
+    SimilarityDeadlineExceeded,
+    compare_query,
+)
 
 
 EXPECTED_SHA256 = os.environ.get("SIMILARITY_FASTTEXT_MODEL_SHA256", "")
@@ -41,39 +47,32 @@ MODEL = fasttext.load_model(str(MODEL_PATH))
 MODEL_LOAD_SECONDS = time.perf_counter() - LOAD_STARTED
 INITIALIZATION_COUNT = 1
 LAST_REQUEST_METRICS: dict[str, Any] = {}
+COMPARISON_LOCK = threading.Lock()
 
-
-class RepositoryVectorCache:
-    def __init__(self, maximum: int = 10_000) -> None:
-        self.maximum = maximum
-        self.values: OrderedDict[str, Any] = OrderedDict()
-        self.hits = 0
-        self.misses = 0
-
-    def _key(self, text: str) -> str:
-        content = f"{MODEL_SHA256}:content-paragraph.v1:{text}".encode("utf-8")
-        return hashlib.sha256(content).hexdigest()
-
-    def get(self, text: str) -> Any | None:
-        key = self._key(text)
-        vector = self.values.get(key)
-        if vector is None:
-            self.misses += 1
-            return None
-        self.hits += 1
-        self.values.move_to_end(key)
-        return vector
-
-    def put(self, text: str, vector: Any) -> None:
-        key = self._key(text)
-        self.values[key] = vector.copy()
-        self.values.move_to_end(key)
-        while len(self.values) > self.maximum:
-            self.values.popitem(last=False)
+REQUEST_DEADLINE_SECONDS = max(
+    1,
+    int(os.environ.get(
+        "SIMILARITY_WORKER_DEADLINE_SECONDS", "165"
+    )),
+)
 
 
 REPOSITORY_VECTOR_CACHE = RepositoryVectorCache(
-    int(os.environ.get("SIMILARITY_REPOSITORY_VECTOR_CACHE_SIZE", "10000"))
+    maximum=int(
+        os.environ.get(
+            "SIMILARITY_REPOSITORY_VECTOR_CACHE_SIZE", "10000"
+        )
+    ),
+    model_sha256=MODEL_SHA256,
+    dimension=int(MODEL.get_dimension()),
+    disk_path=os.environ.get(
+        "SIMILARITY_REPOSITORY_VECTOR_CACHE_PATH"
+    ),
+    disk_maximum=int(
+        os.environ.get(
+            "SIMILARITY_REPOSITORY_VECTOR_DISK_CACHE_SIZE", "500000"
+        )
+    ),
 )
 SEMANTIC_CALIBRATION = json.loads(os.environ.get("SIMILARITY_CONTENT_SEMANTIC_CALIBRATION", "{}"))
 
@@ -85,13 +84,19 @@ class Handler(BaseHTTPRequestHandler):
         return
 
     def _respond(self, status: int, payload: dict[str, Any]) -> None:
-        encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(encoded)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(encoded)
+        encoded = json.dumps(
+            payload, ensure_ascii=False, separators=(",", ":")
+        ).encode()
+
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(encoded)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            self.close_connection = True
 
     def do_GET(self) -> None:
         if self.headers.get("Authorization") != f"Bearer {TOKEN}":
@@ -105,6 +110,10 @@ class Handler(BaseHTTPRequestHandler):
                     "entries": len(REPOSITORY_VECTOR_CACHE.values),
                     "hits": REPOSITORY_VECTOR_CACHE.hits,
                     "misses": REPOSITORY_VECTOR_CACHE.misses,
+                    "memory_hits": REPOSITORY_VECTOR_CACHE.memory_hits,
+                    "disk_hits": REPOSITORY_VECTOR_CACHE.disk_hits,
+                    "disk_errors": REPOSITORY_VECTOR_CACHE.disk_errors,
+                    "disk_enabled": REPOSITORY_VECTOR_CACHE.connection is not None,
                 },
             })
             return
@@ -122,8 +131,47 @@ class Handler(BaseHTTPRequestHandler):
         if self.path != "/uploaded-content" or self.headers.get("Authorization") != f"Bearer {TOKEN}":
             self._respond(404, {"error": {"code": "NOT_FOUND"}})
             return
+
+        if not COMPARISON_LOCK.acquire(blocking=False):
+            self.close_connection = True
+            self._respond(503, {"error": {"code": "WORKER_BUSY"}})
+            return
+
         try:
             request_started = time.perf_counter()
+            request_budget = REQUEST_DEADLINE_SECONDS
+            requested_budget = self.headers.get(
+                "X-Content-Checker-Budget-Milliseconds"
+            )
+
+            if requested_budget is not None:
+                try:
+                    requested_ms = int(requested_budget)
+                except ValueError:
+                    requested_ms = 0
+
+                if requested_ms < 1:
+                    self.close_connection = True
+                    self._respond(
+                        400,
+                        {"error": {"code": "INVALID_REQUEST_BUDGET"}},
+                    )
+                    return
+
+                request_budget = min(
+                    request_budget,
+                    min(requested_ms, 165000) / 1000.0,
+                )
+
+            deadline = request_started + request_budget
+
+            def check_deadline():
+                if time.perf_counter() >= deadline:
+                    raise SimilarityDeadlineExceeded(
+                        "Comparison deadline exceeded."
+                    )
+
+            self.connection.settimeout(request_budget)
             length = int(self.headers.get("Content-Length", "0"))
             if length < 1 or length > MAX_INPUT_BYTES:
                 raise InvalidWorkerInput("Invalid request size.")
@@ -131,12 +179,15 @@ class Handler(BaseHTTPRequestHandler):
             parsing_finished = time.perf_counter()
             query, candidates = _uploaded_content_payload(raw)
             include_paragraph_matches = json.loads(raw).get("include_paragraph_matches", True)
+            check_deadline()
             scoring_started = time.perf_counter()
             results = compare_query(
                 query, candidates, MODEL, uploaded_content=True,
                 repository_vector_cache=REPOSITORY_VECTOR_CACHE,
                 semantic_calibration=SEMANTIC_CALIBRATION,
+                deadline_check=check_deadline,
             )
+            check_deadline()
             if not include_paragraph_matches:
                 for result in results:
                     result["content_checker_metadata"]["paragraph_matches"] = []
@@ -146,6 +197,7 @@ class Handler(BaseHTTPRequestHandler):
             }
             serialization_started = time.perf_counter()
             encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+            check_deadline()
             serialization_finished = time.perf_counter()
             LAST_REQUEST_METRICS = {
                 "request_parse_seconds": round(parsing_finished - request_started, 6),
@@ -174,14 +226,33 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(encoded)
+        except (SimilarityDeadlineExceeded, TimeoutError):
+            self.close_connection = True
+            LAST_REQUEST_METRICS = {
+                "status": "deadline_exceeded",
+                "total_seconds": round(
+                    time.perf_counter() - request_started, 6
+                ),
+            }
+            self._respond(
+                504,
+                {"error": {"code": "DEADLINE_EXCEEDED"}},
+            )
         except SimilarityCapacityExceeded:
             self._respond(503, {"error": {"code": "CAPACITY_EXCEEDED"}})
         except InvalidUploadedContentScope as exception:
             self._respond(422, {"error": {"code": exception.reason.upper()}})
         except (InvalidWorkerInput, UnicodeDecodeError, ValueError, json.JSONDecodeError):
             self._respond(422, {"error": {"code": "INVALID_INPUT"}})
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
         except Exception:
             self._respond(500, {"error": {"code": "PROCESSING_FAILED"}})
+        finally:
+            try:
+                REPOSITORY_VECTOR_CACHE.flush()
+            finally:
+                COMPARISON_LOCK.release()
 
 
 if __name__ == "__main__":

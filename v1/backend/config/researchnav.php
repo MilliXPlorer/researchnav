@@ -79,6 +79,7 @@ return [
             'minimum_distinctive_terms' => 2,
             'minimum_meaningful_tokens' => 6,
         ],
+        'content_request_budget_seconds' => (int) env('SIMILARITY_CONTENT_REQUEST_BUDGET_SECONDS', 210),
         'canonical_extraction_budget_seconds' => (int) env('SIMILARITY_CANONICAL_EXTRACTION_BUDGET_SECONDS', 120),
         'php_memory_limit' => env('SIMILARITY_PHP_MEMORY_LIMIT', '512M'),
         'maximum_input_bytes' => (int) env('SIMILARITY_MAXIMUM_INPUT_BYTES', 268435456),

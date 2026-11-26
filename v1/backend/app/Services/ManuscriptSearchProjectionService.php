@@ -90,6 +90,10 @@ class ManuscriptSearchProjectionService
 
     public function currentCanonicalText(ResearchDocument $document, ?float $timeoutSeconds = null): ?string
     {
+        $deadline = $timeoutSeconds === null
+            ? null
+            : new ContentCheckerDeadline($timeoutSeconds);
+
         $resolution = $this->resolveSource($document);
         if ($resolution['state'] !== 'source' || $resolution['source']['has_doc']) {
             return null;
@@ -100,10 +104,10 @@ class ManuscriptSearchProjectionService
             $files = isset($source['files']) ? $source['files'] : [$source];
             $parts = [];
             foreach ($files as $index => $file) {
-                $parts[] = ['index' => $index, 'text' => $this->extractor->extractRaw($file['path'], $timeoutSeconds)];
+                $parts[] = ['index' => $index, 'text' => $this->extractor->extractRaw($file['path'], $deadline?->remaining())];
             }
 
-            return app(UploadedContentSimilarityService::class)->canonicalText($parts);
+            return app(UploadedContentSimilarityService::class)->canonicalText($parts, $deadline);
         } catch (\Throwable) {
             return null;
         }

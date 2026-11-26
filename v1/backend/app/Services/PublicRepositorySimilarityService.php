@@ -221,14 +221,14 @@ class PublicRepositorySimilarityService
 
     /** @return array<int, array<string, mixed>> */
     /** @param list<string> $uploadedFileHashes */
-    public function compareUploadedContent(string $uploadedContent, array $uploadedFileHashes = []): array
+    public function compareUploadedContent(string $uploadedContent, array $uploadedFileHashes = [], ?ContentCheckerDeadline $deadline = null): array
     {
-        return $this->compareStandaloneContent($uploadedContent, true, $uploadedFileHashes);
+        return $this->compareStandaloneContent($uploadedContent, true, $uploadedFileHashes, $deadline);
     }
 
     /** @return array<int, array<string, mixed>> */
     /** @param list<string> $uploadedFileHashes */
-    private function compareStandaloneContent(string $content, bool $uploaded, array $uploadedFileHashes = []): array
+    private function compareStandaloneContent(string $content, bool $uploaded, array $uploadedFileHashes = [], ?ContentCheckerDeadline $deadline = null): array
     {
         $this->configureMemoryLimit();
         $candidates = $uploaded
@@ -237,7 +237,7 @@ class PublicRepositorySimilarityService
         $candidateSnapshots = $uploaded ? $this->candidateSnapshots($candidates) : [];
         $results = array_values(array_filter(
             $uploaded
-                ? $this->process->runUploadedContentQuery($content, $candidates, $uploadedFileHashes)
+                ? $this->process->runUploadedContentQuery($content, $candidates, $uploadedFileHashes, $deadline)
                 : $this->process->runContentTextQuery($content, $candidates),
             fn (array $result): bool => $result['content_similarity_score'] !== null
                 && $result['content_similarity_score'] !== '0.000000000000',

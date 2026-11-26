@@ -624,7 +624,9 @@ def test_fasttext_support_is_not_used_for_official_tfidf_component_ranking() -> 
     assert "overall_similarity_score" not in results[0]
 
 
-def test_cli_accepts_missing_content_for_a_title_only_safeguard() -> None:
+def test_cli_accepts_missing_content_for_a_title_only_safeguard(monkeypatch) -> None:
+    monkeypatch.delenv("SIMILARITY_FASTTEXT_MODEL_PATH", raising=False)
+    monkeypatch.delenv("SIMILARITY_FASTTEXT_MODEL_SHA256", raising=False)
     cli = Path(__file__).resolve().parents[1] / "cli.py"
     completed = subprocess.run(
         [sys.executable, str(cli)],
@@ -1223,17 +1225,43 @@ def test_uploaded_content_returns_only_the_positive_top_ten_by_score_then_identi
 
 
 def test_uploaded_content_omits_positive_scores_that_render_as_zero(monkeypatch) -> None:
-    monkeypatch.setattr(engine_module, "_content_cosine", lambda *_args: 1e-13)
+    original_decimal_score = engine_module.decimal_score
 
-    results = compare_query(
-        "CHAPTER 1\nshared body",
-        [{"id": 2, "title": "Candidate", "content": "CHAPTER 1\ndifferent body"}],
+    assert original_decimal_score(1e-13) == "0.000000000000"
+
+    query = "CHAPTER 1\nshared body"
+    candidates = [
+        {
+            "id": 2,
+            "title": "Candidate",
+            "content": "CHAPTER 1\ndifferent body",
+        }
+    ]
+
+    baseline = compare_query(
+        query,
+        candidates,
         None,
         uploaded_content=True,
     )
+
+    assert len(baseline) == 1
+    assert float(baseline[0]["content_similarity_score"]) > 0
+
+    monkeypatch.setattr(
+        engine_module,
+        "decimal_score",
+        lambda *_args: "0.000000000000",
+    )
+
+    results = compare_query(
+        query,
+        candidates,
+        None,
+        uploaded_content=True,
+    )
+
     assert results == []
-
-
 def test_uploaded_content_applies_the_reference_scoped_corpus_capacity_limit(monkeypatch) -> None:
     monkeypatch.setattr(engine_module, "_MAX_CONTENT_CORPUS_CHARACTERS", 50_000)
     result = compare_query(
@@ -1298,3 +1326,64 @@ def test_uploaded_content_rejects_token_and_vocabulary_capacity_before_scoring(
     except engine_module.SimilarityCapacityExceeded:
         return
     raise AssertionError("oversized vocabulary was accepted")
+def test_content_paragraphs_preserve_utf16_offsets() -> None:
+    samples = [
+        "CHAPTER 1\n\nStudent learning outcomes 😀.\n\nResearch findings.",
+        "CHAPTER 1\r\n\r\nCafé research 📚.\r\n\r\nEducational development.",
+        "  Student learning 😀  \n   \n  Research methodology 📖  ",
+        "First paragraph 😀\nSecond paragraph 📚\nThird paragraph",
+    ]
+
+    for text in samples:
+        paragraphs = engine_module._content_paragraphs(text)
+        encoded = text.encode("utf-16-le")
+
+        assert paragraphs
+
+        for paragraph in paragraphs:
+            start = paragraph["start_offset"]
+            end = paragraph["end_offset"]
+
+            extracted = encoded[start * 2:end * 2].decode("utf-16-le")
+
+            assert extracted == paragraph["text"]
+            assert start <= end
+
+def test_uploaded_content_keeps_duplicate_first_paragraphs_candidate_specific() -> None:
+    shared = "This study examines institutional research methodology."
+
+    matching = (
+        "Digital literacy improves student academic performance "
+        "through technology integration and educational innovation."
+    )
+
+    unrelated = (
+        "Marine biodiversity includes coral ecosystems "
+        "and coastal wildlife conservation."
+    )
+
+    query = "CHAPTER 1\n\n" + matching
+
+    candidates = [
+        {
+            "id": 1,
+            "title": "Unrelated research",
+            "content": "CHAPTER 1\n\n" + shared + "\n\n" + unrelated,
+        },
+        {
+            "id": 2,
+            "title": "Matching research",
+            "content": "CHAPTER 1\n\n" + shared + "\n\n" + matching,
+        },
+    ]
+
+    results = compare_query(
+        query,
+        candidates,
+        None,
+        uploaded_content=True,
+    )
+
+    assert results
+    assert results[0]["matched_research_id"] == 2
+    assert float(results[0]["content_similarity_score"]) >= 0.99

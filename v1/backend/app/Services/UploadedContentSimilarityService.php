@@ -20,6 +20,10 @@ class UploadedContentSimilarityService
      */
     public function compare(array $uploads): array
     {
+        $deadline = new ContentCheckerDeadline(
+            max(1, min(210, (int) config('researchnav.similarity.content_request_budget_seconds', 210))),
+        );
+
         if ($uploads === [] || count($uploads) > 20 || array_filter($uploads, fn ($upload): bool => ! $upload instanceof UploadedFile) !== []) {
             throw new UploadedContentUnreadableException;
         }
@@ -50,6 +54,7 @@ class UploadedContentSimilarityService
             }
 
             foreach ($uploads as $index => $upload) {
+                $deadline->checkpoint();
                 $extension = strtolower($upload->getClientOriginalExtension());
                 if ($extension !== 'pdf') {
                     throw new UploadedContentUnreadableException;
@@ -72,7 +77,7 @@ class UploadedContentSimilarityService
                 }
                 $seenHashes[$sha256] = true;
                 try {
-                    $cleanText = trim($this->extractor->extractRaw($canonicalPath));
+                    $cleanText = trim($this->extractor->extractRaw($canonicalPath, $deadline->remaining()));
                 } catch (ManuscriptTextExtractionException) {
                     $diagnostics[] = $this->diagnostic($index, 'error', 'extraction_failed');
 
@@ -94,7 +99,7 @@ class UploadedContentSimilarityService
             }
 
             if ($extracted !== []) {
-                $scopeResults = $this->runner->detectUploadedContentChaptersBatch(array_column($extracted, 'text'));
+                $scopeResults = $this->runner->detectUploadedContentChaptersBatch(array_column($extracted, 'text'), $deadline);
                 foreach ($extracted as $position => $file) {
                     $chapters = $scopeResults[$position];
                     if ($chapters === []) {
@@ -118,7 +123,7 @@ class UploadedContentSimilarityService
             throw new UploadedContentUnreadableException;
         }
 
-        [$canonical, $selectedIndexes] = $this->canonicalManuscript($parts);
+        [$canonical, $selectedIndexes] = $this->canonicalManuscript($parts, $deadline);
         $selectedHashes = array_values(array_map(
             fn (array $part): string => $part['sha256'],
             array_filter($parts, fn (array $part): bool => in_array($part['index'], $selectedIndexes, true)),
@@ -132,11 +137,11 @@ class UploadedContentSimilarityService
         }, $diagnostics);
         usort($diagnostics, fn (array $left, array $right): int => $left['index'] <=> $right['index']);
 
-        return ['matches' => $this->similarity->compareUploadedContent($canonical, $selectedHashes), 'diagnostics' => $diagnostics, 'extracted_text' => $canonical];
+        return ['matches' => $this->similarity->compareUploadedContent($canonical, $selectedHashes, $deadline), 'diagnostics' => $diagnostics, 'extracted_text' => $canonical];
     }
 
     /** @param list<array{index: int, text: string}> $files */
-    public function canonicalText(array $files): string
+    public function canonicalText(array $files, ?ContentCheckerDeadline $deadline = null): string
     {
         $parts = [];
         foreach ($files as $file) {
@@ -145,19 +150,19 @@ class UploadedContentSimilarityService
                 continue;
             }
             try {
-                $chapters = $this->runner->detectUploadedContentChapters($text);
+                $chapters = $this->runner->detectUploadedContentChapters($text, false, $deadline);
                 $parts[] = ['index' => $file['index'], 'text' => $text, 'chapters' => $chapters, 'sha256' => ''];
             } catch (UploadedContentChapterOneNotFoundException) {
                 continue;
             }
         }
 
-        return $this->canonicalManuscript($parts)[0];
+        return $this->canonicalManuscript($parts, $deadline)[0];
     }
 
     /** @param list<array{index: int, text: string, chapters: list<int>}> $parts */
     /** @return array{string, list<int>} */
-    private function canonicalManuscript(array $parts): array
+    private function canonicalManuscript(array $parts, ?ContentCheckerDeadline $deadline = null): array
     {
         if ($parts === []) {
             throw new UploadedContentChapterOneNotFoundException;
@@ -168,7 +173,7 @@ class UploadedContentSimilarityService
         }
         usort($withChapterOne, fn (array $left, array $right): int => count($right['chapters']) <=> count($left['chapters']) ?: $left['index'] <=> $right['index']);
         $primary = $withChapterOne[0];
-        $this->runner->detectUploadedContentChapters($primary['text'], true);
+        $this->runner->detectUploadedContentChapters($primary['text'], true, $deadline);
         $selectedParts = [$primary];
         $coveredChapters = array_fill_keys($primary['chapters'], true);
         $remaining = array_values(array_filter($parts, fn (array $part): bool => $part['index'] !== $primary['index']));

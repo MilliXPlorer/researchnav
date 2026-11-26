@@ -620,16 +620,41 @@ def _content_paragraphs(text: str) -> list[dict[str, Any]]:
         for match in re.finditer(r"[^\r\n]+", text)
         if match.group(0).strip()
     )
-    blocks = list(re.finditer(r"\S(?:.*?\S)?(?=(?:\r?\n){2,}|\Z)", text, re.DOTALL))
+
+    blocks = list(
+        re.finditer(
+            r"\S(?:.*?\S)?(?=(?:\r?\n){2,}|\Z)",
+            text,
+            re.DOTALL,
+        )
+    )
+
     if len(blocks) <= 1:
         blocks = list(re.finditer(r"[^\r\n]+", text))
+
     paragraphs = []
+    previous_end = 0
+    previous_utf16_end = 0
+
     for index, block in enumerate(blocks):
         original = block.group(0).strip()
         leading = len(block.group(0)) - len(block.group(0).lstrip())
         start = block.start() + leading
+        end = start + len(original)
+
+        start_offset = previous_utf16_end + (
+            len(text[previous_end:start].encode("utf-16-le")) // 2
+        )
+        end_offset = start_offset + (
+            len(original.encode("utf-16-le")) // 2
+        )
+
+        previous_end = end
+        previous_utf16_end = end_offset
+
         normalized_line = " ".join(original.split())
         reason = None
+
         if not normalized_line or not re.search(r"\w", normalized_line, re.UNICODE):
             reason = "empty_or_non_substantive"
         elif re.fullmatch(r"(?:page\s+)?\d+", normalized_line, re.IGNORECASE):
@@ -640,24 +665,27 @@ def _content_paragraphs(text: str) -> list[dict[str, Any]]:
             reason = "verified_boilerplate"
         elif repeated[normalized_line.casefold()] >= 3 and len(normalized_line.split()) <= 12:
             reason = "repeated_header_footer"
+
         scoring = "" if reason else _normalize_content(original)
         terms = _content_terms(scoring) if scoring else Counter()
+
         if reason is None and len(terms) < 2:
             reason = "empty_or_non_substantive"
             scoring = ""
             terms = Counter()
+
         paragraphs.append({
             "index": index,
             "text": original,
             "scoring_text": scoring,
-            "start_offset": _utf16_offset(text, start),
-            "end_offset": _utf16_offset(text, start + len(original)),
+            "start_offset": start_offset,
+            "end_offset": end_offset,
             "eligible": reason is None,
             "exclusion_reason": reason,
             "terms": terms,
         })
-    return paragraphs
 
+    return paragraphs
 
 def _content_terms(text: str) -> Counter[str]:
     return _content_terms_with_vocabulary(text, None)
@@ -738,40 +766,64 @@ def _content_tfidf_matrix(
     )
 
 
+class SimilarityDeadlineExceeded(RuntimeError):
+    pass
+
+
+def _check_deadline(deadline_check):
+    if deadline_check is not None:
+        deadline_check()
+
+
 def _content_semantic_matrix(
-    paragraphs: list[dict[str, Any]], model: Any, cache: Any | None = None
+    paragraphs: list[dict[str, Any]], model: Any, cache: Any | None = None,
+    deadline_check=None,
 ) -> tuple[np.ndarray, np.ndarray, int]:
-    vectors: list[np.ndarray | None] = []
     generated = 0
     dimension = int(model.get_dimension()) if hasattr(model, "get_dimension") else 0
-    for paragraph in paragraphs:
-        text = paragraph["scoring_text"]
-        cached = cache.get(text) if cache is not None else None
-        vector = np.asarray(cached, dtype=np.float32) if cached is not None else np.asarray(
-            model.get_sentence_vector(" ".join(text.split())), dtype=np.float32
-        )
-        if cached is None:
-            generated += 1
-        if not dimension and vector.ndim == 1:
-            dimension = int(vector.size)
-        if vector.ndim != 1 or vector.size != dimension or not np.isfinite(vector).all():
-            vectors.append(None)
-            continue
-        norm = float(np.linalg.norm(vector))
-        if not math.isfinite(norm) or norm == 0.0:
-            vectors.append(None)
-            continue
-        normalized = vector / norm
-        vectors.append(normalized)
-        if cache is not None and cached is None:
-            cache.put(text, normalized)
+
     matrix = np.zeros((len(paragraphs), dimension), dtype=np.float32)
     available = np.zeros(len(paragraphs), dtype=bool)
-    for index, vector in enumerate(vectors):
-        if vector is not None:
-            matrix[index] = vector
-            available[index] = True
-    return np.ascontiguousarray(matrix), available, generated
+
+    for index, paragraph in enumerate(paragraphs):
+        _check_deadline(deadline_check)
+        text = paragraph["scoring_text"]
+        cached = cache.get(text) if cache is not None else None
+
+        if cached is None:
+            vector = np.asarray(
+                model.get_sentence_vector(" ".join(text.split())),
+                dtype=np.float32,
+            )
+            generated += 1
+        else:
+            vector = np.asarray(cached, dtype=np.float32)
+
+        if not dimension and vector.ndim == 1 and vector.size:
+            dimension = int(vector.size)
+            matrix = np.zeros(
+                (len(paragraphs), dimension), dtype=np.float32
+            )
+
+        if (
+            vector.ndim != 1
+            or vector.size != dimension
+            or not np.isfinite(vector).all()
+        ):
+            continue
+
+        norm = float(np.linalg.norm(vector))
+
+        if not math.isfinite(norm) or norm == 0.0:
+            continue
+
+        matrix[index] = vector / norm
+        available[index] = True
+
+        if cache is not None and cached is None:
+            cache.put(text, vector)
+
+    return matrix, available, generated
 
 
 def _calibrated_semantic(raw: float, baseline: float) -> float:
@@ -784,8 +836,10 @@ def _compare_uploaded_content(
     uploaded_content: str, candidates: list[dict[str, Any]], fasttext_model: Any | None = None,
     fasttext_state: str = "dependency_unavailable", repository_vector_cache: Any | None = None,
     semantic_calibration: dict[str, Any] | None = None,
+    deadline_check=None,
 ) -> list[dict[str, Any]]:
     """Score complete manuscripts through paragraph TF-IDF and optional FastText."""
+    _check_deadline(deadline_check)
     calibration = {**_DEFAULT_SEMANTIC_CALIBRATION, **(semantic_calibration or {})}
     baseline = float(calibration["negative_baseline"])
     upload = _uploaded_content_scope(uploaded_content)
@@ -797,6 +851,7 @@ def _compare_uploaded_content(
     comparable: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
     corpus_characters = 0
     for candidate in candidates:
+        _check_deadline(deadline_check)
         content = candidate.get("content")
         if not isinstance(content, str) or not content:
             continue
@@ -834,13 +889,20 @@ def _compare_uploaded_content(
     upload_available = repository_available = None
     repository_vectors_generated = 0
     if fasttext_model is not None:
-        upload_vectors, upload_available, _ = _content_semantic_matrix(eligible_upload, fasttext_model)
+        upload_vectors, upload_available, _ = _content_semantic_matrix(
+            eligible_upload, fasttext_model,
+            deadline_check=deadline_check,
+        )
         repository_vectors, repository_available, repository_vectors_generated = _content_semantic_matrix(
-            repository_paragraphs, fasttext_model, repository_vector_cache
+            repository_paragraphs, fasttext_model, repository_vector_cache,
+            deadline_check=deadline_check,
         )
 
     ranked: list[tuple[float, int, bool, list[str], dict[str, Any]]] = []
+    repository_cursor = 0
+
     for candidate, candidate_paragraphs in comparable:
+        _check_deadline(deadline_check)
         exact_text = len(candidate_paragraphs) == len(eligible_upload) and all(
             left["scoring_text"] == right["scoring_text"]
             for left, right in zip(eligible_upload, candidate_paragraphs, strict=True)
@@ -851,13 +913,15 @@ def _compare_uploaded_content(
         highest = 0.0
         evidence = []
         shared_terms: set[str] = set()
-        candidate_start = repository_paragraphs.index(candidate_paragraphs[0])
+        candidate_start = repository_cursor
         candidate_end = candidate_start + len(candidate_paragraphs)
+        repository_cursor = candidate_end
         block_size = max(1, _CONTENT_SCORE_BLOCK_CELLS // len(eligible_upload))
         best_by_source: list[tuple[float, float, float | None, dict[str, Any] | None]] = [
             (0.0, 0.0, None, None) for _ in eligible_upload
         ]
         for block_start in range(candidate_start, candidate_end, block_size):
+            _check_deadline(deadline_check)
             block_end = min(candidate_end, block_start + block_size)
             lexical_scores = (upload_tfidf @ repository_tfidf[block_start:block_end].T).toarray()
             lexical_scores = np.clip(lexical_scores, 0.0, 1.0)
@@ -867,18 +931,55 @@ def _compare_uploaded_content(
                 cosine = upload_vectors @ repository_vectors[block_start:block_end].T
                 semantic_scores = np.clip((cosine - baseline) / (1.0 - baseline), 0.0, 1.0)
                 semantic_scores[np.isclose(semantic_scores, 1.0, rtol=0.0, atol=1e-6)] = 1.0
-            for source_index, source in enumerate(eligible_upload):
+            combined_scores = lexical_scores.astype(np.float64)
+            semantic_mask = None
+
+            if semantic_scores is not None:
+                semantic_mask = (
+                    upload_available[:, None]
+                    & repository_available[None, block_start:block_end]
+                )
+
+                combined_scores[semantic_mask] = (
+                    combined_scores[semantic_mask]
+                    + semantic_scores[semantic_mask].astype(np.float64)
+                ) / 2.0
+
+            best_target_indices = np.argmax(combined_scores, axis=1)
+
+            for source_index, local_target_index in enumerate(best_target_indices):
+                target_index = block_start + int(local_target_index)
+                target = repository_paragraphs[target_index]
+
+                combined = float(
+                    combined_scores[source_index, local_target_index]
+                )
+                lexical = float(
+                    lexical_scores[source_index, local_target_index]
+                )
+
+                semantic = None
+
+                if (
+                    semantic_mask is not None
+                    and semantic_mask[source_index, local_target_index]
+                ):
+                    semantic = float(
+                        semantic_scores[source_index, local_target_index]
+                    )
+
                 best = best_by_source[source_index]
-                for local_target_index, target_index in enumerate(range(block_start, block_end)):
-                    target = repository_paragraphs[target_index]
-                    lexical = float(lexical_scores[source_index, local_target_index])
-                    semantic = None
-                    if semantic_scores is not None and upload_available[source_index] and repository_available[target_index]:
-                        semantic = float(semantic_scores[source_index, local_target_index])
-                    combined = (lexical + semantic) / 2 if semantic is not None else lexical
-                    if combined > best[0] or (combined == best[0] and target["index"] < (best[3] or {}).get("index", 1 << 30)):
-                        best = (combined, lexical, semantic, target)
-                best_by_source[source_index] = best
+
+                if combined > best[0] or (
+                    combined == best[0]
+                    and target["index"] < (best[3] or {}).get("index", 1 << 30)
+                ):
+                    best_by_source[source_index] = (
+                        combined,
+                        lexical,
+                        semantic,
+                        target,
+                    )
         for source_index, source in enumerate(eligible_upload):
             weight = min(200, max(1, sum(source["terms"].values())))
             combined, lexical, semantic, target = best_by_source[source_index]
@@ -1058,6 +1159,7 @@ def compare_query(
     uploaded_content: bool = False,
     repository_vector_cache: Any | None = None,
     semantic_calibration: dict[str, Any] | None = None,
+    deadline_check=None,
 ) -> list[dict[str, Any]]:
     """Emit independent components for a typed query or uploaded manuscript."""
     candidate_list = list(candidates)
@@ -1066,6 +1168,7 @@ def compare_query(
             query, candidate_list, fasttext_model,
             "available" if fasttext_model is not None else "dependency_unavailable",
             repository_vector_cache, semantic_calibration,
+            deadline_check=deadline_check,
         )
     comparison_texts = [
         query,
