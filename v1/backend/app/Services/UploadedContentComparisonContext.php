@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\ResearchDocument;
 use App\Models\User;
+use Illuminate\Contracts\Session\Session;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Str;
@@ -11,11 +12,15 @@ use Illuminate\Support\Str;
 /** Encrypted, short-lived comparison contexts kept outside cache and the DB. */
 class UploadedContentComparisonContext
 {
+    private const SESSION_KEY = 'similarity.content_comparison.active_id';
+
+    private const SESSION_BINDING_KEY = 'similarity.content_comparison.binding';
+
     /** @param list<array<string, mixed>> $matches
      * @param  list<array<string, mixed>>  $resources
-     * @return array{id: string, expires_at: string, default_candidate_id: ?int, selections: array<int, string>}|null
+     * @return array{id: string, default_candidate_id: ?int, selections: array<int, string>}|null
      */
-    public function create(User $user, string $sourceText, array $matches, array $resources): ?array
+    public function create(User $user, string $sessionId, string $sourceText, array $matches, array $resources): ?array
     {
         try {
             $candidates = [];
@@ -46,6 +51,7 @@ class UploadedContentComparisonContext
                     'candidate_scope_sha256' => $provenance['candidate_scope_sha256'],
                     'candidate_scope_start' => $provenance['candidate_scope_start'],
                     'candidate_scope_end' => $provenance['candidate_scope_end'],
+                    'paragraph_matches' => $match['content_checker_metadata']['paragraph_matches'] ?? [],
                 ];
                 $selections[$candidateId] = $token;
             }
@@ -53,11 +59,11 @@ class UploadedContentComparisonContext
                 return null;
             }
             $id = (string) Str::uuid();
-            $expiresAt = now()->addSeconds($this->ttlSeconds());
             $payload = [
-                'version' => 3,
+                'version' => 4,
                 'user_id' => (string) $user->getKey(),
-                'expires_at' => $expiresAt->toISOString(),
+                'session_fingerprint' => $this->sessionFingerprint($sessionId),
+                'created_at' => now()->toISOString(),
                 'source_text' => $sourceText,
                 'source_body_sha256' => hash('sha256', $sourceText),
                 'source_scope' => $this->sourceScope($matches),
@@ -67,22 +73,34 @@ class UploadedContentComparisonContext
                 'candidates' => $candidates,
             ];
             $encrypted = Crypt::encryptString(json_encode($payload, JSON_THROW_ON_ERROR));
-            $this->withStoreLock(function () use ($user, $id, $encrypted): void {
+            $this->withStoreLock(function () use ($user, $sessionId, $id, $encrypted): void {
                 $this->pruneExpiredUnlocked();
-                $this->ensureCapacity($user, strlen($encrypted));
-                $this->write($this->contextPath($user, $id), $encrypted);
+
+                $newPath = $this->contextPath($user, $id);
+
+                $this->ensureCapacity($user, $sessionId, strlen($encrypted));
+
+                $this->write($newPath, $encrypted);
+
+                try {
+                    $this->removePreviousSessionContexts($user, $sessionId, $newPath);
+                } catch (\Throwable $exception) {
+                    $this->delete($newPath);
+
+                    throw $exception;
+                }
             });
 
-            return ['id' => $id, 'expires_at' => $expiresAt->toISOString(), 'default_candidate_id' => array_key_first($selections), 'selections' => $selections];
+            return ['id' => $id, 'default_candidate_id' => array_key_first($selections), 'selections' => $selections];
         } catch (\Throwable $exception) {
             throw new ContentComparisonContextUnavailableException(previous: $exception);
         }
     }
 
     /** @return array{state: 'ready'|'unavailable', payload?: array<string, mixed>} */
-    public function get(User $user, string $id): array
+    public function get(User $user, string $sessionId, string $activeId, string $id): array
     {
-        if (preg_match('/\A[0-9a-f-]{36}\z/i', $id) !== 1) {
+        if ($activeId !== $id || preg_match('/\A[0-9a-f-]{36}\z/i', $id) !== 1) {
             return ['state' => 'unavailable'];
         }
         try {
@@ -93,9 +111,10 @@ class UploadedContentComparisonContext
             }
             $payload = json_decode(Crypt::decryptString($this->read($path)), true, 512, JSON_THROW_ON_ERROR);
             if (! is_array($payload) || ($payload['user_id'] ?? null) !== (string) $user->getKey()
-                || ! is_string($payload['expires_at'] ?? null) || ! is_array($payload['candidates'] ?? null)
+                || ! hash_equals((string) ($payload['session_fingerprint'] ?? ''), $this->sessionFingerprint($sessionId))
+                || ! is_array($payload['candidates'] ?? null)
                 || ! is_string($payload['source_text'] ?? null) || ! is_string($payload['source_scope'] ?? null)
-                || now()->greaterThanOrEqualTo($payload['expires_at'])) {
+                || ! is_string($payload['created_at'] ?? null)) {
                 $this->delete($path);
 
                 return ['state' => 'unavailable'];
@@ -104,6 +123,70 @@ class UploadedContentComparisonContext
             return ['state' => 'ready', 'payload' => $payload];
         } catch (\Throwable) {
             return ['state' => 'unavailable'];
+        }
+    }
+
+    public function activate(string $id, Session $session): void
+    {
+        $session->put(self::SESSION_KEY, $id);
+        $session->save();
+    }
+
+    public function replace(string $id, User $user, string $sessionId, Session $session): void
+    {
+        $previousId = $this->activeId($session);
+        $this->activate($id, $session);
+        if ($previousId !== '' && ! hash_equals($previousId, $id)) {
+            $this->deleteSessionContext($user, $sessionId, $previousId);
+        }
+    }
+
+    public function activeId(Session $session): string
+    {
+        $id = $session->get(self::SESSION_KEY);
+
+        return is_string($id) ? $id : '';
+    }
+
+    public function sessionBinding(Session $session): string
+    {
+        $binding = $session->get(self::SESSION_BINDING_KEY);
+        if (! is_string($binding) || $binding === '') {
+            $binding = bin2hex(random_bytes(32));
+            $session->put(self::SESSION_BINDING_KEY, $binding);
+            $session->save();
+        }
+
+        return $binding;
+    }
+
+    public function clear(User $user, string $sessionId, Session $session, ?string $id = null): void
+    {
+        $activeId = $this->activeId($session);
+        if ($activeId === '' || ($id !== null && ! hash_equals($activeId, $id))) {
+            return;
+        }
+        $session->forget(self::SESSION_KEY);
+        $session->save();
+
+        $this->deleteSessionContext($user, $sessionId, $activeId);
+    }
+
+    private function deleteSessionContext(User $user, string $sessionId, string $id): void
+    {
+        $path = $this->contextPath($user, $id);
+        if (! File::isFile($path)) {
+            return;
+        }
+        try {
+            $payload = json_decode(Crypt::decryptString($this->read($path)), true, 512, JSON_THROW_ON_ERROR);
+            if (is_array($payload)
+                && ($payload['user_id'] ?? null) === (string) $user->getKey()
+                && hash_equals((string) ($payload['session_fingerprint'] ?? ''), $this->sessionFingerprint($sessionId))) {
+                $this->delete($path);
+            }
+        } catch (\Throwable) {
+            $this->delete($path);
         }
     }
 
@@ -159,11 +242,6 @@ class UploadedContentComparisonContext
         }
 
         throw new \RuntimeException('Missing scoring source scope boundary.');
-    }
-
-    private function ttlSeconds(): int
-    {
-        return min(900, max(1, (int) config('researchnav.similarity.upload_text_cache_ttl_seconds')));
     }
 
     private function root(): string
@@ -249,14 +327,15 @@ class UploadedContentComparisonContext
         foreach (File::glob($this->root().DIRECTORY_SEPARATOR.'*.context') ?: [] as $path) {
             try {
                 $payload = json_decode(Crypt::decryptString($this->read($path)), true, 512, JSON_THROW_ON_ERROR);
-                if (! is_array($payload) || ! is_string($payload['expires_at'] ?? null) || now()->greaterThanOrEqualTo($payload['expires_at'])) {
+                if (! is_array($payload) || ! is_string($payload['created_at'] ?? null)
+                    || now()->getTimestamp() - strtotime($payload['created_at']) > $this->abandonedContextSeconds()) {
                     $this->delete($path);
                 }
             } catch (\Throwable) {
                 $this->delete($path);
             }
         }
-        $oldestAllowed = time() - $this->ttlSeconds() - 60;
+        $oldestAllowed = time() - $this->abandonedContextSeconds() - 60;
         foreach (File::glob($this->root().DIRECTORY_SEPARATOR.'*.context.tmp.*') ?: [] as $path) {
             if (File::isFile($path) && File::lastModified($path) <= $oldestAllowed) {
                 $this->delete($path);
@@ -305,35 +384,70 @@ class UploadedContentComparisonContext
         }
     }
 
-    private function ensureCapacity(User $user, int $newBytes): void
+    private function ensureCapacity(User $user, string $sessionId, int $newBytes): void
     {
         $globalCount = 0;
         $globalBytes = 0;
-        $userCount = 0;
-        $userBytes = 0;
+
         foreach (File::glob($this->root().DIRECTORY_SEPARATOR.'*.context') ?: [] as $path) {
             $bytes = File::size($path);
+            $payload = json_decode(
+                Crypt::decryptString($this->read($path)),
+                true,
+                512,
+                JSON_THROW_ON_ERROR
+            );
+
+            if (is_array($payload)
+                && ($payload['user_id'] ?? null) === (string) $user->getKey()
+                && hash_equals((string) ($payload['session_fingerprint'] ?? ''), $this->sessionFingerprint($sessionId))) {
+                continue;
+            }
+
             $globalCount++;
             $globalBytes += $bytes;
-            try {
-                $payload = json_decode(Crypt::decryptString($this->read($path)), true, 512, JSON_THROW_ON_ERROR);
-                if (is_array($payload) && ($payload['user_id'] ?? null) === (string) $user->getKey()) {
-                    $userCount++;
-                    $userBytes += $bytes;
-                }
-            } catch (\Throwable) {
-                $this->delete($path);
-            }
         }
-        if ($globalCount >= $this->maximumGlobalContexts() || $globalBytes + $newBytes > $this->maximumGlobalBytes()
-            || $userCount >= $this->maximumUserContexts() || $userBytes + $newBytes > $this->maximumUserBytes()) {
-            throw new \RuntimeException('Comparison context capacity exceeded.');
+
+        if ($newBytes > $this->maximumUserBytes()
+            || $globalCount >= $this->maximumGlobalContexts()
+            || $globalBytes + $newBytes > $this->maximumGlobalBytes()) {
+            throw new \RuntimeException(
+                'Comparison context capacity exceeded.'
+            );
         }
     }
 
-    private function maximumUserContexts(): int
-    {
-        return min(100, max(1, (int) config('researchnav.similarity.comparison_context_maximum_per_user')));
+    private function removePreviousSessionContexts(
+        User $user,
+        string $sessionId,
+        string $keepPath
+    ): void {
+        foreach (File::glob($this->root().DIRECTORY_SEPARATOR.'*.context') ?: [] as $path) {
+            if ($path === $keepPath) {
+                continue;
+            }
+
+            $payload = json_decode(
+                Crypt::decryptString($this->read($path)),
+                true,
+                512,
+                JSON_THROW_ON_ERROR
+            );
+
+            if (is_array($payload)
+                && ($payload['user_id'] ?? null) === (string) $user->getKey()
+                && hash_equals((string) ($payload['session_fingerprint'] ?? ''), $this->sessionFingerprint($sessionId))) {
+                $this->delete($path);
+
+                clearstatcache(true, $path);
+
+                if (File::exists($path)) {
+                    throw new \RuntimeException(
+                        'Cannot remove previous comparison context.'
+                    );
+                }
+            }
+        }
     }
 
     private function maximumGlobalContexts(): int
@@ -354,5 +468,15 @@ class UploadedContentComparisonContext
     private function selectionToken(): string
     {
         return rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '=');
+    }
+
+    private function sessionFingerprint(string $sessionId): string
+    {
+        return hash_hmac('sha256', "content-comparison-session\0".$sessionId, (string) config('app.key'));
+    }
+
+    private function abandonedContextSeconds(): int
+    {
+        return min(7 * 24 * 3600, max(3600, (int) config('session.lifetime', 120) * 60));
     }
 }

@@ -9,7 +9,6 @@ if (is_array($comparisonScopes)) {
     }
     echo json_encode(['scopes' => array_map(static fn (array $record): array => [
         'id' => $record['id'],
-        'text' => $record['text'],
         'source_start' => 0,
         'source_end' => mb_strlen($record['text']),
     ], $comparisonScopes)], JSON_THROW_ON_ERROR);

@@ -304,7 +304,6 @@ describe("researcher similarity check", () => {
               comparison: {
                 id: "comparison-1",
                 default_candidate_id: 1,
-                expires_at: "2026-11-24T18:30:00Z",
               },
               extracted_text: "CHAPTER 1\nExtracted manuscript content",
               file_name: "machine-learning.pdf",
@@ -446,6 +445,7 @@ describe("researcher similarity check", () => {
             data: [1, 2].map((id) => ({
               ...archived(id, `MATCH ${id}`, id === 1 ? "0.550000" : "0.440000"),
               comparison: { id: "comparison", selection_token: String(id).repeat(43), rank: id },
+              comparison_availability: { available: true, reason: null },
             })),
             extracted_text: source,
             file_name: "paper.pdf",
@@ -493,16 +493,56 @@ describe("researcher similarity check", () => {
     fireEvent.click(screen.getByRole("button", { name: "Check content" }));
 
     expect(await screen.findByText("Match 1 of 2")).toBeInTheDocument();
-    expect(screen.getAllByLabelText("Exact match 1")).toHaveLength(2);
-    expect(screen.getAllByLabelText("Partial match 2")).toHaveLength(2);
+    expect(screen.getAllByLabelText("Exact match")).toHaveLength(2);
+    expect(screen.getAllByLabelText("Partial match")).toHaveLength(2);
     fireEvent.click(screen.getByRole("button", { name: "Next Match" }));
     expect(screen.getByText("Match 2 of 2")).toBeInTheDocument();
-    expect(screen.getByText("75.00%")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Compare with MATCH 2" }));
     expect(await screen.findByText("44.00%")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Repository Manuscript (Matched File)" }))
+      .toHaveTextContent("partial candidate 2 wording");
+    expect(screen.getAllByLabelText("Exact match")).toHaveLength(2);
+    expect(screen.getAllByLabelText("Partial match")).toHaveLength(2);
     expect(uploadCalls).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Compare with MATCH 2" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("derives every ranked comparison control from API availability", async () => {
+    const ids = [71, 72, 73, 74];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(JSON.stringify({
+          data: ids.map((id, index) => ({
+            ...archived(id, `MATCH ${id}`, "0.410000"),
+            comparison: index < 2
+              ? { id: "comparison", selection_token: String(id).repeat(43), rank: index + 1 }
+              : undefined,
+            comparison_availability: index < 2
+              ? { available: true, reason: null }
+              : { available: false, reason: index === 2 ? "evidence_unavailable" : "context_unavailable" },
+          })),
+          extracted_text: "CHAPTER 1\nBody",
+          file_name: "paper.pdf",
+          file_diagnostics: [],
+          comparison: { id: "comparison", default_candidate_id: null },
+        })),
+      ),
+    );
+    renderCheck("content");
+    fireEvent.change(screen.getByLabelText("Manuscript file"), {
+      target: { files: [new File(["pdf"], "paper.pdf", { type: "application/pdf" })] },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Check content" }));
+
+    await screen.findByText("MATCH 71");
+    for (const id of ids.slice(0, 2)) {
+      expect(screen.getByRole("button", { name: `Compare with MATCH ${id}` })).toBeEnabled();
+    }
+    for (const id of ids.slice(2)) {
+      expect(screen.getByRole("button", { name: `Compare with MATCH ${id}` })).toBeDisabled();
+    }
   });
 
   it("shows details for only one processed file at a time", async () => {

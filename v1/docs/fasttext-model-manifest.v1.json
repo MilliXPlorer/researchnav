@@ -1,0 +1,34 @@
+{
+  "classification": "USER_ATTESTED_CUSTOM_TRAINED_RESEARCHNAV_FASTTEXT",
+  "filename": "researchnav_fasttext.bin",
+  "size_bytes": 903431616,
+  "sha256": "f287319b1894a2a4921c300a138f23ccb878cbf9dcd9ad6d31fb85e2116aadea",
+  "model": {
+    "architecture": "skipgram",
+    "loss": "negative_sampling",
+    "dimension": 100,
+    "vocabulary_size": 126186,
+    "epochs": 20,
+    "learning_rate": 0.05,
+    "window": 5,
+    "minimum_count": 2,
+    "minimum_subword_length": 3,
+    "maximum_subword_length": 6,
+    "word_ngrams": 1
+  },
+  "runtime": {
+    "python": "3.12.10",
+    "package": "fasttext-wheel==0.9.2",
+    "wheel": "fasttext_wheel-0.9.2-cp312-cp312-win_amd64.whl",
+    "wheel_sha256": "8a0cc9e92377d27835a71862c68782e70c9bbd2a666a1a51b2c8261fc9892470",
+    "wheel_source": "https://files.pythonhosted.org/packages/d3/e1/5c1880859a122a57793d13685af6451bcb67be90bf74549bcf042c2ade6b/fasttext_wheel-0.9.2-cp312-cp312-win_amd64.whl",
+    "wheel_attestation": "Third-party binary distribution without upstream build attestation."
+  },
+  "validation_date": "2026-11-25",
+  "provenance": "User-attested custom-trained ResearchNAV model.",
+  "missing_history": [
+    "Original training corpus manifest and checksum",
+    "Corpus preprocessing script and log",
+    "Original training command and training log"
+  ]
+}

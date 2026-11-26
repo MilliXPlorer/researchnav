@@ -84,6 +84,22 @@ FastText support is supporting-only and never changes any of these scores or
 their ranking; a missing package/model returns null support. Repository browsing (`GET
 /api/repository`, 60 per minute per IP) does not trigger similarity work.
 
+### Content Checker semantic calibration
+
+The uploaded-manuscript Content Checker uses the custom 100-dimensional
+ResearchNAV FastText model as paragraph-level semantic evidence. Version
+`researchnav-fasttext-100d-v1` calibrates raw sentence-vector cosine against
+`0.810757`, the deterministic P95 of the versioned synthetic unrelated and
+generic-boilerplate distributions:
+
+`calibrated = clamp((raw cosine - 0.810757) / (1 - 0.810757), 0, 1)`
+
+The raw cosine remains diagnostic only. Calibrated semantics contributes with
+the existing equal lexical/semantic paragraph weighting only when the paragraph
+is substantive and either has measurable lexical/distinctive-term support or
+clears the conservative semantic-rescue boundary. If FastText is unavailable,
+the scorer uses lexical-only fallback and returns `semantic_contribution: null`.
+
 ## Edge cases covered by tests
 
 - Punctuation-only and stopword-only titles produce zero lexical scores

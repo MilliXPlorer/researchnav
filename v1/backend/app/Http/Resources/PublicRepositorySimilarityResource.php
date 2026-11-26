@@ -11,6 +11,18 @@ class PublicRepositorySimilarityResource extends JsonResource
     public function toArray(Request $request): array
     {
         $research = $this->resource['research'];
+        $contentMetadata = $this->resource['content_checker_metadata'] ?? null;
+        $evidenceCounts = null;
+        if (is_array($contentMetadata)) {
+            $evidenceCounts = ['exact' => 0, 'partial' => 0, 'semantic' => 0, 'weak' => 0, 'unmatched' => 0];
+            foreach ($contentMetadata['paragraph_matches'] ?? [] as $match) {
+                $classification = is_array($match) ? ($match['classification'] ?? null) : null;
+                if (is_string($classification) && array_key_exists($classification, $evidenceCounts)) {
+                    $evidenceCounts[$classification]++;
+                }
+            }
+            $evidenceCounts['unmatched'] = max(0, (int) ($contentMetadata['eligible_uploaded_paragraphs'] ?? 0) - (int) ($contentMetadata['matched_uploaded_paragraphs'] ?? 0));
+        }
         $institute = $research->institute ?? $research->academic_unit;
         if ($institute === null && is_string($research->institution_name) && str_starts_with($research->institution_name, 'Institute of ')) {
             $institute = $research->institution_name;
@@ -61,6 +73,22 @@ class PublicRepositorySimilarityResource extends JsonResource
             'query_similarity_percentage' => $this->resource['overall_similarity_percentage'],
             'matched_terms' => $this->resource['matched_terms'],
             'fasttext_support_score' => $this->resource['fasttext_support_score'],
+            'content_checker' => is_array($contentMetadata) ? [
+                'contract_version' => $contentMetadata['paragraph_contract_version'],
+                'lexical_contribution' => $contentMetadata['lexical_contribution'],
+                'semantic_contribution' => $contentMetadata['semantic_contribution'],
+                'raw_semantic_cosine_maximum' => $contentMetadata['raw_semantic_cosine_maximum'] ?? null,
+                'semantic_calibration_version' => $contentMetadata['semantic_calibration_version'] ?? null,
+                'semantic_negative_baseline' => $contentMetadata['semantic_negative_baseline'] ?? null,
+                'final_combined_score' => $this->resource['content_similarity_score'],
+                'fasttext_availability' => $contentMetadata['fasttext_availability'],
+                'total_extracted_paragraphs' => $contentMetadata['total_extracted_paragraphs'],
+                'eligible_uploaded_paragraphs' => $contentMetadata['eligible_uploaded_paragraphs'],
+                'accounted_uploaded_paragraphs' => $contentMetadata['accounted_uploaded_paragraphs'],
+                'matched_uploaded_paragraphs' => $contentMetadata['matched_uploaded_paragraphs'],
+                'evidence_counts' => $evidenceCounts,
+                'diagnostics' => $this->resource['content_checker_diagnostics'] ?? null,
+            ] : null,
         ];
     }
 }

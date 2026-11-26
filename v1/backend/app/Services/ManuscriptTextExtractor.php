@@ -12,19 +12,21 @@ class ManuscriptTextExtractor
         return implode('', $this->extractParts($canonicalPath));
     }
 
-    public function extractRaw(string $canonicalPath): string
+    public function extractRaw(string $canonicalPath, ?float $timeoutSeconds = null): string
     {
         $maximumInputBytes = min(30 * 1024 * 1024, (int) config('researchnav.manuscript_search.maximum_input_bytes'));
         if (! is_file($canonicalPath) || is_link($canonicalPath) || filesize($canonicalPath) === false || filesize($canonicalPath) > $maximumInputBytes) {
             throw new ManuscriptTextExtractionException('Manuscript extraction failed.');
         }
 
+        $configuredTimeout = (float) config('researchnav.manuscript_search.timeout_seconds');
+        $timeout = $timeoutSeconds === null ? $configuredTimeout : min($configuredTimeout, max(0.001, $timeoutSeconds));
         $process = new Process([
             (string) config('researchnav.manuscript_search.python_binary'),
             '-c',
             'import sys; from similarity.document_reader import extract_text; sys.stdout.write(extract_text(sys.argv[1]))',
             $canonicalPath,
-        ], app_path('Services'), $this->workerEnvironment(), null, (float) config('researchnav.manuscript_search.timeout_seconds'));
+        ], app_path('Services'), $this->workerEnvironment(), null, $timeout);
         $maximumOutputBytes = (int) config('researchnav.manuscript_search.maximum_output_bytes');
         $outputBytes = 0;
 

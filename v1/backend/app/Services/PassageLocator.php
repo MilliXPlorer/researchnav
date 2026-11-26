@@ -30,6 +30,15 @@ class PassageLocator
         'this' => true, 'to' => true, 'was' => true, 'were' => true, 'with' => true,
     ];
 
+    /** Structural/template terms cannot make a passage meaningful by themselves. */
+    private const GENERIC_TERMS = [
+        'academic' => true, 'appendix' => true, 'background' => true, 'chapter' => true,
+        'aims' => true, 'contents' => true, 'definition' => true, 'determine' => true,
+        'following' => true, 'introduction' => true, 'literature' => true, 'methodology' => true,
+        'problem' => true, 'questions' => true, 'references' => true, 'research' => true,
+        'scope' => true, 'statement' => true, 'study' => true, 'terms' => true,
+    ];
+
     /** @return list<array<string, mixed>> */
     public function locate(string $source, string $candidate): array
     {
@@ -140,6 +149,9 @@ class PassageLocator
                     $sourceStart,
                     $candidateStart,
                 );
+                if (! $this->meaningful($sourceTokens, $matchSourceStart, $length)) {
+                    continue;
+                }
                 if ($this->overlapsTokenRange($sourceOccupied, $matchSourceStart, $matchSourceStart + $length)
                     || $this->overlapsTokenRange($candidateOccupied, $matchCandidateStart, $matchCandidateStart + $length)) {
                     continue;
@@ -332,7 +344,9 @@ class PassageLocator
             }
         }
 
-        return count($substantive) >= 2;
+        $distinctive = array_filter(array_keys($substantive), fn (string $term): bool => ! isset(self::GENERIC_TERMS[$term]));
+
+        return count($substantive) >= 2 && count($distinctive) >= 2;
     }
 
     private function substantive(string $term): bool
@@ -361,7 +375,42 @@ class PassageLocator
         $common = count(array_intersect_key($left, $right));
         $union = count($left + $right);
 
+        $distinctiveCommon = array_filter(
+            array_keys(array_intersect_key($left, $right)),
+            fn (string $term): bool => ! isset(self::GENERIC_TERMS[$term]),
+        );
+        if (count($distinctiveCommon) < 3 || ! $this->orderedEvidence($sourceTokens, $candidateTokens, $sourceStart, $candidateStart, $length)) {
+            return null;
+        }
+
         return $common >= 4 && $union > 0 ? round($common / $union, 6) : null;
+    }
+
+    /** Require at least three shared distinctive terms to retain their order. */
+    private function orderedEvidence(array $sourceTokens, array $candidateTokens, int $sourceStart, int $candidateStart, int $length): bool
+    {
+        $rightPositions = [];
+        foreach (array_slice($candidateTokens, $candidateStart, $length) as $offset => $token) {
+            if (! isset(self::GENERIC_TERMS[$token['term']]) && $this->substantive($token['term'])) {
+                $rightPositions[$token['term']][] = $offset;
+            }
+        }
+        $matched = 0;
+        $last = -1;
+        foreach (array_slice($sourceTokens, $sourceStart, $length) as $token) {
+            if (isset(self::GENERIC_TERMS[$token['term']]) || ! $this->substantive($token['term'])) {
+                continue;
+            }
+            foreach ($rightPositions[$token['term']] ?? [] as $position) {
+                if ($position > $last) {
+                    $last = $position;
+                    $matched++;
+                    break;
+                }
+            }
+        }
+
+        return $matched >= 3;
     }
 
     /**

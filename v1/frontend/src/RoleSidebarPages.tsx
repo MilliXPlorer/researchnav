@@ -75,6 +75,7 @@ import {
   checkContentUploadSimilarity,
   checkTitleQuerySimilarity,
   selectContentComparison,
+  clearContentComparison,
   createInstructorSection,
   getCoordinatorProgramReport,
   getCoordinatorAssignmentStudies,
@@ -10018,6 +10019,9 @@ function ResearcherSimilarityCheck({
         candidateSelections: Awaited<
           ReturnType<typeof checkContentUploadSimilarity>
         >["candidateSelections"];
+        comparisonAvailability: Awaited<
+          ReturnType<typeof checkContentUploadSimilarity>
+        >["comparisonAvailability"];
       }
     | { status: "error"; message: string }
   >({ status: "idle" });
@@ -10029,7 +10033,7 @@ function ResearcherSimilarityCheck({
     | { status: "idle" }
     | { status: "loading"; candidateId: string }
     | { status: "ready"; result: ContentComparisonSelectionResult }
-    | { status: "error"; candidateId: string; message: string }
+    | { status: "error"; candidateId: string; message: string; retryable: boolean }
   >({ status: "idle" });
   const [activePassage, setActivePassage] = useState(0);
   const comparisonCache = useRef(
@@ -10038,7 +10042,6 @@ function ResearcherSimilarityCheck({
   const comparisonRequest = useRef<AbortController | null>(null);
   const comparisonRequestId = useRef(0);
   const selectedComparisonCandidate = useRef<string | null>(null);
-  const comparisonExpiryTimer = useRef<number | null>(null);
   const sourcePanel = useRef<HTMLDivElement>(null);
   const candidatePanel = useRef<HTMLDivElement>(null);
 
@@ -10055,7 +10058,6 @@ function ResearcherSimilarityCheck({
   useEffect(() => () => {
     comparisonRequest.current?.abort();
     comparisonCache.current.clear();
-    if (comparisonExpiryTimer.current !== null) window.clearTimeout(comparisonExpiryTimer.current);
   }, []);
   const tooShort = trimmed.length > 0 && trimmed.length < 2;
   const canCheck =
@@ -10071,7 +10073,7 @@ function ResearcherSimilarityCheck({
     comparisonRequest.current?.abort();
     comparisonRequestId.current += 1;
     selectedComparisonCandidate.current = null;
-    if (comparisonExpiryTimer.current !== null) window.clearTimeout(comparisonExpiryTimer.current);
+    const previousComparison = state.status === "ready" ? state.comparison?.id : null;
     comparisonCache.current.clear();
     setSelectedMatchId(null);
     setComparisonState({ status: "idle" });
@@ -10094,6 +10096,7 @@ function ResearcherSimilarityCheck({
                 extractedText: "",
                 comparison: null,
                 candidateSelections: {},
+                comparisonAvailability: {},
           });
           return;
         }
@@ -10108,25 +10111,10 @@ function ResearcherSimilarityCheck({
                 extractedText: upload.extractedText,
                 comparison: upload.comparison,
                 candidateSelections: upload.candidateSelections,
+                comparisonAvailability: upload.comparisonAvailability,
         });
-        if (upload.comparison?.expiresAt) {
-          const delay = Math.max(0, new Date(upload.comparison.expiresAt).getTime() - Date.now());
-          comparisonExpiryTimer.current = window.setTimeout(() => {
-            comparisonRequest.current?.abort();
-            comparisonRequestId.current += 1;
-            comparisonCache.current.clear();
-            selectedComparisonCandidate.current = null;
-            setComparisonState({ status: "idle" });
-            setSelectedMatchId(null);
-            setState((current) => current.status !== "ready" ? current : {
-              ...current,
-              extractedText: "",
-              diagnostics: current.diagnostics.map((item) => ({ ...item, extractedText: null })),
-              comparison: null,
-              candidateSelections: {},
-            });
-          }, delay);
-        }
+        if (previousComparison && previousComparison !== upload.comparison?.id)
+          void clearContentComparison(previousComparison).catch(() => undefined);
         const defaultId = upload.comparison?.defaultCandidateId;
         if (defaultId) void loadComparison(defaultId, upload);
       })
@@ -10172,6 +10160,7 @@ function ResearcherSimilarityCheck({
         status: "error",
         candidateId,
         message: "A text comparison is not available for this archived study.",
+        retryable: false,
       });
       return;
     }
@@ -10202,6 +10191,10 @@ function ResearcherSimilarityCheck({
           status: "error",
           candidateId,
           message: comparisonSelectionError(error),
+          retryable: !(
+            error instanceof ApiError &&
+            error.code === "CONTENT_COMPARISON_UNAVAILABLE"
+          ),
         });
       });
   }
@@ -10456,7 +10449,7 @@ function ResearcherSimilarityCheck({
                 </p>
                 <p>
                   Your raw upload is not retained. Extracted text is retained
-                  encrypted for up to 15 minutes only to show this comparison.
+                  encrypted only while this signed-in review remains active.
                 </p>
               </div>
               {fileError && (
@@ -10609,6 +10602,11 @@ function ResearcherSimilarityCheck({
                   aria-label="Archived studies ranked by similarity"
                 >
                   {scored.map((match, index) => {
+                    const comparisonAvailable =
+                      mode !== "content" ||
+                      (state.status === "ready" &&
+                        "comparisonAvailability" in state &&
+                        state.comparisonAvailability[String(match.id)]?.available === true);
                     const overall = formatSimilarityPercentage(
                       mode === "title"
                         ? match.titleSimilarityPercentage
@@ -10637,6 +10635,8 @@ function ResearcherSimilarityCheck({
                             className="checker-match-select"
                             aria-label={`Compare with ${match.title}`}
                             aria-pressed={selectedMatchId === String(match.id)}
+                            disabled={!comparisonAvailable}
+                            title={comparisonAvailable ? undefined : "Text comparison evidence is unavailable for this ranked result."}
                             onClick={() => loadComparison(String(match.id))}
                           />
                         )}
@@ -10858,7 +10858,7 @@ function SimilarityComparison({
     | { status: "idle" }
     | { status: "loading"; candidateId: string }
     | { status: "ready"; result: ContentComparisonSelectionResult }
-    | { status: "error"; candidateId: string; message: string };
+    | { status: "error"; candidateId: string; message: string; retryable: boolean };
   activePassage: number;
   sourcePanel: React.RefObject<HTMLDivElement | null>;
   candidatePanel: React.RefObject<HTMLDivElement | null>;
@@ -10869,7 +10869,6 @@ function SimilarityComparison({
   const result = state.status === "ready" ? state.result : null;
   const selected = result?.selectedCandidate;
   const passages = result?.passages ?? [];
-  const current = passages[activePassage];
   const classification = classificationLabel(selected?.classification ?? null);
 
   return (
@@ -10918,7 +10917,7 @@ function SimilarityComparison({
       ) : state.status === "error" ? (
         <div className="admin-error" role="alert">
           <p>{state.message}</p>
-          <Button type="button" onClick={onRetry}>Retry comparison</Button>
+          {state.retryable && <Button type="button" onClick={onRetry}>Retry comparison</Button>}
         </div>
       ) : result ? (
         <>
@@ -10941,21 +10940,9 @@ function SimilarityComparison({
               panelRef={candidatePanel}
             />
           </div>
-          {!passages.length ? (
+          {!passages.length && (
             <p className="admin-empty">No matching passages were detected for this repository manuscript.</p>
-          ) : current ? (
-            <div className="content-check-match-details">
-              <h3>Match Details</h3>
-              <dl>
-                <div><dt>Matched passage</dt><dd>{current.type === "exact" ? "Exact text match" : "Partial wording match"}</dd></div>
-                <div><dt>Location (your file)</dt><dd>{formatPassageLocation(current.source)}</dd></div>
-                <div><dt>Location (repository file)</dt><dd>{formatPassageLocation(current.candidate)}</dd></div>
-                {current.evidence_score !== undefined && (
-                  <div><dt>Passage similarity</dt><dd>{(current.evidence_score * 100).toFixed(2)}%</dd></div>
-                )}
-              </dl>
-            </div>
-          ) : null}
+          )}
         </>
       ) : (
         <p className="admin-empty">Select a repository match to compare text.</p>
@@ -10982,25 +10969,76 @@ function ComparisonTextPanel({
   panelRef: React.RefObject<HTMLDivElement | null>;
 }) {
   const ranges = passages
-    .map((passage, index) => ({ ...passage[side], type: passage.type, index }))
-    .sort((left, right) => left.start_offset - right.start_offset);
+    .map((passage, index) => ({
+      ...passage[side],
+      type: passage.type,
+      index,
+    }))
+    .filter(
+      (range) =>
+        Number.isInteger(range.start_offset) &&
+        Number.isInteger(range.end_offset) &&
+        range.start_offset >= 0 &&
+        range.end_offset <= text.length &&
+        range.end_offset > range.start_offset,
+    );
+
+  const boundaries = Array.from(
+    new Set([
+      0,
+      text.length,
+      ...ranges.flatMap((range) => [
+        range.start_offset,
+        range.end_offset,
+      ]),
+    ]),
+  ).sort((left, right) => left - right);
+
   const content: React.ReactNode[] = [];
-  let offset = 0;
-  for (const range of ranges) {
-    if (range.start_offset > offset) content.push(text.slice(offset, range.start_offset));
+
+  for (let i = 0; i < boundaries.length - 1; i++) {
+    const start = boundaries[i];
+    const end = boundaries[i + 1];
+    const segment = text.slice(start, end);
+
+    const matches = ranges.filter(
+      (range) =>
+        range.start_offset <= start &&
+        range.end_offset >= end,
+    );
+
+    if (matches.length === 0) {
+      content.push(segment);
+      continue;
+    }
+
+    const type = matches.some((range) => range.type === "exact")
+      ? "exact"
+      : "partial";
+
+    const isActive = matches.some(
+      (range) => range.index === activePassage,
+    );
+
     content.push(
       <mark
-        key={`${side}-${range.index}`}
-        data-passage={`${side}-${range.index}`}
-        className={`comparison-highlight--${range.type}${range.index === activePassage ? " comparison-highlight--current" : ""}`}
-        aria-label={`${range.type === "exact" ? "Exact" : "Partial"} match ${range.index + 1}`}
+        key={`${side}-${start}-${end}`}
+        className={`comparison-highlight--${type}${isActive ? " comparison-highlight--current" : ""}`}
+        aria-label={`${type === "exact" ? "Exact" : "Partial"} match`}
       >
-        {text.slice(range.start_offset, range.end_offset)}
+        {matches
+          .filter((range) => range.start_offset === start)
+          .map((range) => (
+            <span
+              key={`${side}-${range.index}`}
+              data-passage={`${side}-${range.index}`}
+              aria-hidden="true"
+            />
+          ))}
+        {segment}
       </mark>,
     );
-    offset = range.end_offset;
   }
-  content.push(text.slice(offset));
   return (
     <section className="content-check-comparison-panel" aria-label={title}>
       <header><h3>{title}</h3>{subtitle && <p>{subtitle}</p>}</header>
@@ -11009,15 +11047,10 @@ function ComparisonTextPanel({
   );
 }
 
-function formatPassageLocation(location: ContentComparisonPassage["source"]) {
-  const chapter = location.chapter ? `Chapter ${location.chapter}, ` : "";
-  return `${chapter}${location.line_start === location.line_end ? `line ${location.line_start}` : `lines ${location.line_start}-${location.line_end}`}`;
-}
-
 function comparisonSelectionError(error: unknown) {
   if (error instanceof ApiError) {
     if (error.code === "CONTENT_COMPARISON_UNAVAILABLE")
-      return "This comparison has expired. Run the content check again to continue.";
+      return "This comparison is no longer available for this signed-in review. Run a new content check to continue.";
     if (error.code === "CONTENT_COMPARISON_CATALOG_CHANGED")
       return "This repository manuscript changed after the check. Run the content check again.";
   }

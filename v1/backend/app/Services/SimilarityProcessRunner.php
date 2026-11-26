@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Contracts\SimilarityProcess;
 use App\Models\ResearchDocument;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Http;
 use JsonException;
 use Symfony\Component\Process\Process;
 
@@ -150,28 +151,96 @@ class SimilarityProcessRunner implements SimilarityProcess
     /** @param list<string> $uploadedFileHashes */
     public function runUploadedContentQuery(string $uploadedContent, Collection $candidates, array $uploadedFileHashes = []): array
     {
+        $shortlistSize = min(100, max(10, (int) config('researchnav.similarity.content_shortlist_size')));
+        $coarseContent = $candidates->mapWithKeys(fn (ResearchDocument $candidate): array => [
+            (int) $candidate->id => $candidate->manuscriptSearchDocument?->body_text,
+        ])->all();
+        $coarsePayload = [
+            'uploaded_content' => $uploadedContent,
+            'include_paragraph_matches' => false,
+            'candidates' => $candidates->map(fn (ResearchDocument $candidate): array => [
+                'id' => (int) $candidate->id,
+                'title' => $candidate->title,
+                'content' => $coarseContent[(int) $candidate->id] ?? null,
+            ])->filter(fn (array $candidate): bool => is_string($candidate['content']) && trim($candidate['content']) !== '')->values()->all(),
+        ];
+        $coarse = collect($this->validateUploadedContentOutput($this->executeUploadedContent($coarsePayload, 'stage_a'), $candidates))
+            ->sortBy([['content_similarity_score', 'desc'], ['matched_research_id', 'asc']]);
         $candidateContent = [];
+        $comparisonBodies = [];
         $projections = app(ManuscriptSearchProjectionService::class);
-        foreach ($candidates as $candidate) {
+        $exactIds = $candidates->filter(fn (ResearchDocument $candidate): bool => $projections->hasCurrentSourceHash($candidate, $uploadedFileHashes))
+            ->pluck('id')->map(fn ($id): int => (int) $id);
+        $shortlistIds = $coarse->pluck('matched_research_id')->map(fn ($id): int => (int) $id)
+            ->take($shortlistSize)->merge($exactIds)->unique()->sort()->values();
+        $shortlist = $candidates->filter(fn (ResearchDocument $candidate): bool => $shortlistIds->contains((int) $candidate->id))->values();
+        $extractionBudget = min(180, max(1, (int) config('researchnav.similarity.canonical_extraction_budget_seconds')));
+        $extractionStarted = hrtime(true);
+        $extractionDeadline = $extractionStarted + ($extractionBudget * 1_000_000_000);
+        $canonicalCache = [];
+        $diagnostics = [
+            'total_eligible_repository_candidates' => $candidates->count(),
+            'stage_a_candidate_count' => count($coarsePayload['candidates']),
+            'shortlist_size' => $shortlist->count(),
+            'healthy_projections_reused' => 0,
+            'flattened_shortlisted_reextracted' => 0,
+            'identical_hash_extractions_reused' => 0,
+            'extraction_failures_or_timeouts' => 0,
+            'degraded_candidates' => 0,
+        ];
+        foreach ($shortlist as $candidate) {
             $projection = $candidate->manuscriptSearchDocument;
-            $hasExactSource = $projections->hasCurrentSourceHash($candidate, $uploadedFileHashes);
+            $hasExactSource = $exactIds->contains((int) $candidate->id);
             $hasCurrentFiles = $candidate->files->contains(
                 fn ($file): bool => $file->is_current && $file->document_type === 'final_manuscript',
             );
             $current = ! $hasCurrentFiles || $projections->isCurrentReadyProjection($candidate, $projection);
-            $candidateContent[(int) $candidate->id] = $current
-                ? $projection->body_text
-                : ($hasExactSource ? $projections->currentCanonicalText($candidate) : null);
+            $projected = $current ? $projection->body_text : null;
+            $flattened = is_string($projected)
+                && mb_strlen($projected) >= 2000
+                && preg_match('/\R\s*\R/u', $projected) !== 1;
+            if ($hasExactSource) {
+                $candidateContent[(int) $candidate->id] = $uploadedContent;
+                $comparisonBodies[(int) $candidate->id] = is_string($projected) && trim($projected) !== ''
+                    ? $projected
+                    : $uploadedContent;
+                $diagnostics['identical_hash_extractions_reused']++;
+            } elseif (! $flattened) {
+                $candidateContent[(int) $candidate->id] = $projected;
+                $comparisonBodies[(int) $candidate->id] = $projected;
+                $diagnostics['healthy_projections_reused']++;
+            } elseif (($remainingNanoseconds = $extractionDeadline - hrtime(true)) > 0) {
+                $cacheKey = (string) ($projection?->source_sha256 ?: 'candidate:'.$candidate->id);
+                $remainingSeconds = $remainingNanoseconds / 1_000_000_000;
+                $canonicalCache[$cacheKey] ??= $projections->currentCanonicalText($candidate, $remainingSeconds);
+                $candidateContent[(int) $candidate->id] = $canonicalCache[$cacheKey];
+                $comparisonBodies[(int) $candidate->id] = $canonicalCache[$cacheKey];
+                if (is_string($canonicalCache[$cacheKey]) && $canonicalCache[$cacheKey] !== '') {
+                    $diagnostics['flattened_shortlisted_reextracted']++;
+                } else {
+                    $diagnostics['extraction_failures_or_timeouts']++;
+                    $diagnostics['degraded_candidates']++;
+                }
+            } else {
+                $candidateContent[(int) $candidate->id] = null;
+                $comparisonBodies[(int) $candidate->id] = null;
+                $diagnostics['extraction_failures_or_timeouts']++;
+                $diagnostics['degraded_candidates']++;
+            }
         }
-        $decoded = $this->execute([
+        $payload = [
             'uploaded_content' => $uploadedContent,
-            'candidates' => $candidates->map(function (ResearchDocument $candidate) use ($candidateContent): array {
+            'include_paragraph_matches' => true,
+            'candidates' => $shortlist->map(function (ResearchDocument $candidate) use ($candidateContent): array {
                 return ['id' => (int) $candidate->id, 'title' => $candidate->title, 'content' => $candidateContent[(int) $candidate->id] ?? null];
             })->filter(fn (array $candidate): bool => is_string($candidate['content']) && trim($candidate['content']) !== '')->values()->all(),
-        ]);
+        ];
+        $decoded = $this->executeUploadedContent($payload, 'stage_b');
+        $diagnostics['total_canonical_extraction_seconds'] = round((hrtime(true) - $extractionStarted) / 1_000_000_000, 6);
+        $diagnostics['final_scoring_completed_before_request_budget'] = $diagnostics['total_canonical_extraction_seconds'] < $extractionBudget;
         $policy = $this->policy ?? app(SimilarityScorePolicy::class);
 
-        $ranked = collect($this->validateUploadedContentOutput($decoded, $candidates))
+        $ranked = collect($this->validateUploadedContentOutput($decoded, $shortlist))
             ->map(function (array $result) use ($policy): array {
                 $score = $result['content_similarity_score'];
                 if ($result['exact_content_match']) {
@@ -199,38 +268,55 @@ class SimilarityProcessRunner implements SimilarityProcess
             ])
             ->values()
             ->all();
+        foreach ($ranked as &$rankedResult) {
+            $rankedResult['content_checker_diagnostics'] = $diagnostics;
+        }
+        unset($rankedResult);
         $scoredBodies = [];
         foreach ($ranked as $result) {
             $id = (int) $result['matched_research_id'];
-            if (is_string($candidateContent[$id] ?? null)) {
-                $scoredBodies[$id] = $candidateContent[$id];
+            if (is_string($comparisonBodies[$id] ?? null)) {
+                $scoredBodies[$id] = $comparisonBodies[$id];
             }
         }
-        // Provenance is a best-effort, post-score enhancement. A second worker
-        // failure must not discard an already validated global ranking.
+        // Provenance is a best-effort, post-score enhancement. Isolate each
+        // candidate so one malformed archived body cannot hide comparisons for
+        // every other valid ranked result.
         try {
             if (config('researchnav.similarity.comparison_scope_failure_for_testing')) {
                 throw new SimilarityProcessException('Simulated comparison scope failure.');
             }
-            $scopes = $this->uploadedComparisonScopes($uploadedContent, $scoredBodies);
+            $sourceScope = $this->uploadedComparisonScope($uploadedContent);
         } catch (\Throwable) {
             return $ranked;
         }
+        $candidateScopes = [];
+        foreach ($scoredBodies as $id => $body) {
+            try {
+                $candidateScopes[$id] = $this->uploadedComparisonScope($body);
+            } catch (\Throwable) {
+                $candidateScopes[$id] = [
+                    'text' => $body,
+                    'start' => 0,
+                    'end' => mb_strlen($body),
+                ];
+            }
+        }
 
-        return array_map(function (array $result) use ($scoredBodies, $scopes, $uploadedContent): array {
+        return array_map(function (array $result) use ($scoredBodies, $sourceScope, $candidateScopes, $uploadedContent): array {
             $id = (int) $result['matched_research_id'];
             $body = $scoredBodies[$id] ?? null;
-            $scope = $scopes['candidates'][$id] ?? null;
+            $scope = $candidateScopes[$id] ?? null;
             if (! is_string($body) || ! is_array($scope)) {
                 return $result;
             }
 
             return $result + ['comparison_provenance' => [
                 'source_body_sha256' => hash('sha256', $uploadedContent),
-                'source_scope' => $scopes['source']['text'],
-                'source_scope_sha256' => hash('sha256', $scopes['source']['text']),
-                'source_scope_start' => $scopes['source']['start'],
-                'source_scope_end' => $scopes['source']['end'],
+                'source_scope' => $sourceScope['text'],
+                'source_scope_sha256' => hash('sha256', $sourceScope['text']),
+                'source_scope_start' => $sourceScope['start'],
+                'source_scope_end' => $sourceScope['end'],
                 'candidate_body_sha256' => hash('sha256', $body),
                 // Retained only by the encrypted, user-scoped context; never
                 // serialized in the score response.
@@ -243,43 +329,26 @@ class SimilarityProcessRunner implements SimilarityProcess
         }, $ranked);
     }
 
-    /** @param array<int, string> $candidateBodies
-     * @return array{source: array{text: string, start: int, end: int}, candidates: array<int, array{text: string, start: int, end: int}>}
-     */
-    private function uploadedComparisonScopes(string $source, array $candidateBodies): array
+    /** @return array{text: string, start: int, end: int} */
+    private function uploadedComparisonScope(string $body): array
     {
-        $records = [['id' => 0, 'text' => $source]];
-        foreach ($candidateBodies as $id => $body) {
-            $records[] = ['id' => $id, 'text' => $body];
-        }
-        $decoded = $this->execute(['comparison_scopes' => $records]);
-        if (array_keys($decoded) !== ['scopes'] || ! is_array($decoded['scopes']) || count($decoded['scopes']) !== count($records)) {
+        $decoded = $this->execute(['comparison_scopes' => [['id' => 0, 'text' => $body]]], false, 'comparison_scopes');
+        if (array_keys($decoded) !== ['scopes'] || ! is_array($decoded['scopes']) || count($decoded['scopes']) !== 1) {
             throw new SimilarityProcessException('Similarity comparison provenance is invalid.');
         }
-        $scopes = [];
-        foreach ($decoded['scopes'] as $scope) {
-            if (! is_array($scope) || array_keys($scope) !== ['id', 'text', 'source_start', 'source_end'] || ! is_int($scope['id'])
-                || ($scope['text'] !== null && ! is_string($scope['text']))
-                || ($scope['source_start'] !== null && ! is_int($scope['source_start']))
-                || ($scope['source_end'] !== null && ! is_int($scope['source_end']))) {
-                throw new SimilarityProcessException('Similarity comparison provenance is invalid.');
-            }
-            $original = $scope['id'] === 0 ? $source : ($candidateBodies[$scope['id']] ?? null);
-            if ($scope['text'] === null || ! is_string($original)
-                || ! is_int($scope['source_start']) || ! is_int($scope['source_end'])
-                || $scope['source_start'] < 0 || $scope['source_end'] <= $scope['source_start']
-                || $scope['source_end'] > mb_strlen($original)) {
-                $scopes[$scope['id']] = null;
-
-                continue;
-            }
-            $scopes[$scope['id']] = ['text' => $scope['text'], 'start' => $scope['source_start'], 'end' => $scope['source_end']];
-        }
-        if (! is_array($scopes[0] ?? null)) {
+        $scope = $decoded['scopes'][0];
+        if (! is_array($scope) || array_keys($scope) !== ['id', 'source_start', 'source_end'] || $scope['id'] !== 0
+            || ! is_int($scope['source_start']) || ! is_int($scope['source_end'])
+            || $scope['source_start'] < 0 || $scope['source_end'] <= $scope['source_start']
+            || $scope['source_end'] > mb_strlen($body)) {
             throw new SimilarityProcessException('Similarity comparison provenance is unavailable.');
         }
 
-        return ['source' => $scopes[0], 'candidates' => array_filter($scopes, fn ($value, $id): bool => $id !== 0 && is_array($value), ARRAY_FILTER_USE_BOTH)];
+        return [
+            'text' => mb_substr($body, $scope['source_start'], $scope['source_end'] - $scope['source_start']),
+            'start' => $scope['source_start'],
+            'end' => $scope['source_end'],
+        ];
     }
 
     /** @return list<int> */
@@ -425,10 +494,12 @@ class SimilarityProcessRunner implements SimilarityProcess
     /** @param array<string, mixed> $payload
      * @return array<string, mixed>
      */
-    private function execute(array $payload): array
+    private function execute(array $payload, bool $includeFastText = true, string $operation = 'similarity'): array
     {
         $input = $this->encode($payload);
-        $maximumOutputBytes = (int) config('researchnav.similarity.maximum_output_bytes');
+        $maximumOutputBytes = $operation === 'stage_b'
+            ? (int) config('researchnav.similarity.content_stage_b_maximum_output_bytes')
+            : (int) config('researchnav.similarity.maximum_output_bytes');
         $outputBytes = 0;
         $process = new Process(
             [
@@ -436,16 +507,16 @@ class SimilarityProcessRunner implements SimilarityProcess
                 (string) config('researchnav.similarity.cli_path'),
             ],
             null,
-            $this->workerEnvironment(),
+            $this->workerEnvironment($includeFastText),
             $input,
             (float) config('researchnav.similarity.timeout_seconds'),
         );
 
         try {
-            $process->run(function (string $type, string $buffer) use (&$outputBytes, $maximumOutputBytes): void {
+            $process->run(function (string $type, string $buffer) use (&$outputBytes, $maximumOutputBytes, $operation): void {
                 $outputBytes += strlen($buffer);
                 if ($outputBytes > $maximumOutputBytes) {
-                    throw new SimilarityProcessException('Similarity worker exceeded its output limit.');
+                    throw new SimilarityProcessException("Similarity worker exceeded its output limit [operation={$operation}; stream={$type}; cap={$maximumOutputBytes}; observed_at_least={$outputBytes}].");
                 }
             });
         } catch (SimilarityProcessException $exception) {
@@ -458,12 +529,47 @@ class SimilarityProcessRunner implements SimilarityProcess
             throw new SimilarityProcessException('Similarity worker failed to execute.', previous: $exception);
         }
 
-        $decoded = $this->decode($process->getOutput());
+        $decoded = $this->decode($process->getOutput(), $operation, $maximumOutputBytes);
         if (! $process->isSuccessful()) {
             $this->throwWorkerError($decoded);
         }
 
         return $decoded;
+    }
+
+    /** @param array<string, mixed> $payload
+     * @return array<string, mixed>
+     */
+    private function executeUploadedContent(array $payload, string $operation): array
+    {
+        $url = rtrim((string) config('researchnav.similarity.persistent_worker_url'), '/');
+        $token = (string) config('researchnav.similarity.persistent_worker_token');
+        $expectedSha256 = strtolower((string) config('researchnav.similarity.persistent_worker_model_sha256'));
+        if ($url !== '' && $token !== '' && preg_match('/\Ahttps?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\z/i', $url) === 1) {
+            try {
+                $client = Http::acceptJson()->withToken($token);
+                $ready = $client->timeout(max(1, (int) config('researchnav.similarity.persistent_worker_startup_timeout_seconds')))
+                    ->get($url.'/ready');
+                $readiness = $ready->json();
+                if ($ready->successful() && is_array($readiness) && ($readiness['status'] ?? null) === 'ready'
+                    && ($readiness['fasttext_availability'] ?? null) === 'available'
+                    && ($expectedSha256 === '' || hash_equals($expectedSha256, strtolower((string) ($readiness['model_sha256'] ?? ''))))) {
+                    $response = $client->timeout(max(1, (int) config('researchnav.similarity.persistent_worker_request_timeout_seconds')))
+                        ->withBody($this->encode($payload), 'application/json')
+                        ->post($url.'/uploaded-content');
+                    $decoded = $response->json();
+                    if ($response->successful() && is_array($decoded)) {
+                        unset($decoded['worker_pid'], $decoded['model_sha256']);
+
+                        return $decoded;
+                    }
+                }
+            } catch (\Throwable) {
+                // Lexical scoring remains available through the isolated CLI.
+            }
+        }
+
+        return $this->execute($payload, false, $operation);
     }
 
     /** @return array{id: int, title: string, metadata: string}|array{id: int, title: string, metadata: string, content: string} */
@@ -551,10 +657,13 @@ class SimilarityProcessRunner implements SimilarityProcess
     }
 
     /** @return array<string, mixed> */
-    private function decode(string $output): array
+    private function decode(string $output, string $operation = 'similarity', ?int $maximumOutputBytes = null): array
     {
-        if ($output === '' || strlen($output) > (int) config('researchnav.similarity.maximum_output_bytes')) {
-            throw new SimilarityProcessException('Similarity worker returned invalid output.');
+        $maximumOutputBytes ??= (int) config('researchnav.similarity.maximum_output_bytes');
+        if ($output === '' || strlen($output) > $maximumOutputBytes) {
+            $observed = strlen($output);
+            $empty = $output === '' ? 'yes' : 'no';
+            throw new SimilarityProcessException("Similarity worker returned invalid output [operation={$operation}; cap={$maximumOutputBytes}; observed={$observed}; empty={$empty}].");
         }
 
         try {
@@ -710,15 +819,16 @@ class SimilarityProcessRunner implements SimilarityProcess
         foreach ($output['results'] as $result) {
             if (! is_array($result) || array_keys($result) !== [
                 'matched_research_id', 'title_similarity_score', 'content_similarity_score',
-                'matched_terms', 'fasttext_support_score', 'exact_content_match',
+                'matched_terms', 'fasttext_support_score', 'exact_content_match', 'content_checker_metadata',
             ]) {
                 throw new SimilarityProcessException('Similarity worker result schema is invalid.');
             }
             if (! is_int($result['matched_research_id']) || ! in_array($result['matched_research_id'], $candidateIds, true)
                 || isset($validated[$result['matched_research_id']])
                 || $result['title_similarity_score'] !== '0.000000000000'
-                || $result['fasttext_support_score'] !== null
+                || ($result['fasttext_support_score'] !== null && ! $this->validScore($result['fasttext_support_score']))
                 || ! is_bool($result['exact_content_match'])
+                || ! is_array($result['content_checker_metadata'])
                 || ! $this->validScore($result['content_similarity_score'])
                 || $result['content_similarity_score'] === '0.000000000000'
                 || ! is_array($result['matched_terms']) || count($result['matched_terms']) > 32) {
@@ -729,6 +839,23 @@ class SimilarityProcessRunner implements SimilarityProcess
                     throw new SimilarityProcessException('Similarity worker returned invalid matched terms.');
                 }
             }
+            $metadata = $result['content_checker_metadata'];
+            if (! isset($metadata['paragraph_matches']) || ! is_array($metadata['paragraph_matches'])) {
+                throw new SimilarityProcessException('Similarity worker returned invalid paragraph evidence.');
+            }
+            $metadata['paragraph_matches'] = array_map(function (mixed $match): array {
+                if (! is_array($match) || array_keys($match) !== range(0, 9)) {
+                    throw new SimilarityProcessException('Similarity worker returned invalid paragraph evidence.');
+                }
+
+                return array_combine([
+                    'source_paragraph_index', 'candidate_paragraph_index',
+                    'source_start_offset', 'source_end_offset',
+                    'candidate_start_offset', 'candidate_end_offset',
+                    'lexical_score', 'semantic_score', 'combined_score', 'classification',
+                ], $match);
+            }, $metadata['paragraph_matches']);
+            $result['content_checker_metadata'] = $metadata;
             $validated[$result['matched_research_id']] = $result;
         }
 
@@ -771,7 +898,7 @@ class SimilarityProcessRunner implements SimilarityProcess
      *
      * @return array<string, string|false>
      */
-    private function workerEnvironment(): array
+    private function workerEnvironment(bool $includeFastText = true): array
     {
         $inherited = array_merge(
             is_array(getenv()) ? getenv() : [],
@@ -790,10 +917,14 @@ class SimilarityProcessRunner implements SimilarityProcess
             }
         }
 
-        $environment['SIMILARITY_FASTTEXT_MODEL_PATH'] = (string) config('researchnav.similarity.fasttext_model_path');
+        $environment['SIMILARITY_FASTTEXT_MODEL_PATH'] = $includeFastText ? (string) config('researchnav.similarity.fasttext_model_path') : '';
         $environment['SIMILARITY_MAXIMUM_CANDIDATES'] = (string) $this->maximumCandidates();
         $environment['SIMILARITY_MAXIMUM_INPUT_BYTES'] = (string) $this->maximumInputBytes();
         $environment['SIMILARITY_MAXIMUM_CONTENT_CHARACTERS'] = (string) $this->maximumContentCharacters();
+        $calibration = config('researchnav.similarity.content_semantic_calibration');
+        $environment['SIMILARITY_CONTENT_SEMANTIC_CALIBRATION'] = is_array($calibration)
+            ? $this->encode($calibration)
+            : '';
         // Scope provenance can contain Unicode from the original manuscript;
         // Windows' inherited console encoding is not a safe transport encoding.
         $environment['PYTHONUTF8'] = '1';

@@ -316,6 +316,9 @@ Route::prefix('api')
             Route::post('similarity/content-comparisons/{comparison}/selection', [SimilarityController::class, 'selectContentComparison'])
                 ->whereUuid('comparison')
                 ->middleware(['role:researcher,research-office', 'origin.allowed', 'throttle:similarity-content-comparison-selection']);
+            Route::delete('similarity/content-comparisons/{comparison}', [SimilarityController::class, 'clearContentComparison'])
+                ->whereUuid('comparison')
+                ->middleware(['role:researcher,research-office', 'origin.allowed', 'throttle:similarity-content-comparison-selection']);
 
             Route::get('research/{researchDocument}/feedback', [FeedbackController::class, 'index']);
             Route::post('research/{researchDocument}/feedback', [FeedbackController::class, 'store'])->middleware(['origin.allowed', 'throttle:domain-mutations']);

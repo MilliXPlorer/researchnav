@@ -1,0 +1,29 @@
+[Unit]
+Description=ResearchNAV persistent Content Checker worker
+After=network.target
+
+[Service]
+Type=simple
+User=researchnav
+Group=researchnav
+WorkingDirectory=/srv/researchnav/current/backend
+EnvironmentFile=/etc/researchnav/content-checker.env
+Environment=SIMILARITY_PERSISTENT_WORKER_HOST=127.0.0.1
+Environment=SIMILARITY_PERSISTENT_WORKER_PORT=18765
+Environment=OMP_NUM_THREADS=2
+Environment=OPENBLAS_NUM_THREADS=2
+Environment=MKL_NUM_THREADS=2
+Environment=NUMEXPR_NUM_THREADS=2
+ExecStart=/srv/researchnav/shared/venvs/content-checker/bin/python /srv/researchnav/current/backend/app/Services/similarity/persistent_worker.py
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+MemoryMax=1600M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadOnlyPaths=/srv/researchnav/current /srv/researchnav/shared/models/fasttext
+
+[Install]
+WantedBy=multi-user.target

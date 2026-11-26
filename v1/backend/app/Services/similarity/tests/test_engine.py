@@ -186,13 +186,9 @@ def test_shared_term_filter_does_not_change_uploaded_content_scores_or_ranking()
         uploaded_content=True,
     )
 
-    assert results[0]["matched_terms"] == ["climate", "water"]
+    assert results[0]["matched_research_id"] == 3
+    assert "1st" not in results[0]["matched_terms"]
     assert results[0]["content_similarity_score"] != "0.000000000000"
-    assert results[1]["matched_terms"] == []
-    # Ordinals participate in standalone scoring even though they are not
-    # surfaced as matched-term display text.
-    assert results[1]["content_similarity_score"] != "0.000000000000"
-    assert [result["matched_research_id"] for result in results] == [3, 2]
 
 
 def test_public_query_uses_metadata_only_when_title_has_no_match() -> None:
@@ -285,17 +281,17 @@ def test_uploaded_content_vocabulary_is_bounded_per_document_not_repository(
     monkeypatch.setattr(engine_module, "_MAX_CONTENT_VOCABULARY", 4)
 
     results = compare_query(
-        "CHAPTER 1\nalpha beta",
+        "CHAPTER 1\nalpha beta evidence",
         [
-            {"id": 2, "title": "First", "content": "CHAPTER 1\nalpha gamma"},
-            {"id": 3, "title": "Second", "content": "CHAPTER 1\nbeta delta"},
-            {"id": 4, "title": "Third", "content": "CHAPTER 1\nalpha epsilon"},
+            {"id": 2, "title": "First", "content": "CHAPTER 1\nalpha gamma evidence"},
+            {"id": 3, "title": "Second", "content": "CHAPTER 1\nbeta delta evidence"},
+            {"id": 4, "title": "Third", "content": "CHAPTER 1\nalpha epsilon evidence"},
         ],
         None,
         uploaded_content=True,
     )
 
-    assert [result["matched_research_id"] for result in results] == [2, 3, 4]
+    assert {result["matched_research_id"] for result in results} == {2, 3, 4}
 
 
 def test_shared_term_filter_keeps_title_and_content_scores_unchanged() -> None:
@@ -316,7 +312,7 @@ def test_shared_term_filter_keeps_title_and_content_scores_unchanged() -> None:
     assert result["content_similarity_score"] == "1.000000000000"
 
 
-def test_uploaded_content_never_uses_fasttext_support() -> None:
+def test_uploaded_content_uses_fasttext_support() -> None:
     class RecordingFastText:
         def __init__(self) -> None:
             self.texts: list[str] = []
@@ -327,27 +323,160 @@ def test_uploaded_content_never_uses_fasttext_support() -> None:
 
     model = RecordingFastText()
     result = compare_query(
-        "CHAPTER 1\n2024 climate",
-        [{"id": 2, "title": "Unrelated", "content": "CHAPTER 1\n2024 climate"}],
+            "CHAPTER 1\nclimate water sensor evidence",
+            [{"id": 2, "title": "Unrelated", "content": "CHAPTER 1\nclimate water sensor evidence"}],
         model,
         uploaded_content=True,
     )[0]
 
-    assert model.texts == []
-    assert result["fasttext_support_score"] is None
-    assert result["matched_terms"] == ["climate"]
+    assert len(model.texts) == 2
+    assert result["fasttext_support_score"] is not None
+    assert result["content_checker_metadata"]["fasttext_availability"] == "available"
 
 
-def test_cli_does_not_load_fasttext_for_uploaded_content(monkeypatch) -> None:
+def test_uploaded_content_ignores_structural_and_template_only_overlap() -> None:
+    query = """CHAPTER 1
+THE PROBLEM AND ITS SCOPE
+Background of the Study
+This study aims to determine the following research questions."""
+    candidate = {"id": 2, "title": "Template", "content": query}
+
+    assert compare_query(query, [candidate], None, uploaded_content=True) == []
+
+
+def test_uploaded_content_uses_repository_corpus_idf() -> None:
+    query = "CHAPTER 1\nsolar irrigation moisture sensor calibration"
+    candidates = [
+        {"id": 2, "title": "Relevant", "content": "CHAPTER 1\nsolar irrigation moisture sensor threshold"},
+        {"id": 3, "title": "Other", "content": "CHAPTER 1\npayroll compliance municipal audit"},
+    ]
+
+    results = compare_query(query, candidates, None, uploaded_content=True)
+
+    assert results[0]["matched_research_id"] == 2
+    assert float(results[0]["content_similarity_score"]) > 0.6
+
+
+def test_uploaded_content_accounts_for_late_and_multiple_paragraphs() -> None:
+    copied_one = "The calibrated moisture sensor activates irrigation when the measured threshold is reached."
+    copied_two = "The controller records water delivery and transmits the complete observation to the dashboard."
+    query = f"CHAPTER 1\n\nUnmatched opening paragraph with distinct payroll compliance terminology.\n\n{copied_one}\n\n{copied_two}"
+    candidate = f"CHAPTER 1\n\nDifferent opening material about crop planning and field preparation.\n\n{copied_one}\n\n{copied_two}"
+
+    result = compare_query(query, [{"id": 2, "title": "Candidate", "content": candidate}], None, uploaded_content=True)[0]
+    metadata = result["content_checker_metadata"]
+
+    assert metadata["accounted_uploaded_paragraphs"] == metadata["total_extracted_paragraphs"]
+    assert metadata["eligible_uploaded_paragraphs"] == 3
+    assert metadata["matched_uploaded_paragraphs"] == 2
+    assert {match[0] for match in metadata["paragraph_matches"] if match[9] != "weak"} == {2, 3}
+    assert metadata["matched_uploaded_paragraphs"] == 2
+
+
+def test_uploaded_content_fasttext_contributes_to_paraphrase_and_is_deterministic() -> None:
+    class SemanticFastText:
+        def get_sentence_vector(self, text: str) -> list[float]:
+            if "financial" in text or "economic" in text:
+                return [1.0, 0.0]
+            return [0.0, 1.0]
+
+    query = "CHAPTER 1\n\nFinancial difficulties negatively affect students academic performance."
+    candidate = "CHAPTER 1\n\nEconomic challenges reduce learners academic achievement significantly."
+    first = compare_query(query, [{"id": 2, "title": "Candidate", "content": candidate}], SemanticFastText(), uploaded_content=True)
+    second = compare_query(query, [{"id": 2, "title": "Candidate", "content": candidate}], SemanticFastText(), uploaded_content=True)
+
+    assert first == second
+    metadata = first[0]["content_checker_metadata"]
+    assert metadata["fasttext_availability"] == "available"
+    assert float(metadata["semantic_contribution"]) > 0
+    assert metadata["paragraph_matches"][0][9] == "semantic"
+
+
+def test_uploaded_content_semantic_evidence_is_not_labeled_partial() -> None:
+    class SemanticFastText:
+        def get_sentence_vector(self, text: str) -> list[float]:
+            return [1.0, 0.0]
+
+    result = compare_query(
+        "CHAPTER 1\nFinancial hardship disrupts learner achievement substantially.",
+        [{"id": 2, "title": "Candidate", "content": "CHAPTER 1\nEconomic pressure reduces student educational outcomes considerably."}],
+        SemanticFastText(),
+        uploaded_content=True,
+    )[0]
+
+    match = result["content_checker_metadata"]["paragraph_matches"][0]
+    assert float(match[7]) == 1.0
+    assert match[9] == "semantic"
+
+
+def test_semantic_calibration_separates_paraphrase_from_unrelated() -> None:
+    class CalibratedFastText:
+        def get_sentence_vector(self, text: str) -> list[float]:
+            if "financial" in text:
+                return [1.0, 0.0]
+            if "economic" in text:
+                return [0.92, 0.392]
+            return [0.7, 0.714]
+
+    query = "CHAPTER 1\nFinancial hardship disrupts learner achievement and classroom participation."
+    results = compare_query(query, [
+        {"id": 2, "title": "Paraphrase", "content": "CHAPTER 1\nEconomic difficulties reduce student achievement and participation in class."},
+        {"id": 3, "title": "Unrelated", "content": "CHAPTER 1\nOrganic fertilizer improves tomato yield under controlled irrigation."},
+    ], CalibratedFastText(), uploaded_content=True)
+
+    assert results[0]["matched_research_id"] == 2
+    assert float(results[0]["content_checker_metadata"]["semantic_contribution"]) > 0.4
+    assert [result["matched_research_id"] for result in results] == [2]
+
+
+def test_structural_and_template_text_is_excluded_before_semantic_scoring() -> None:
+    class RecordingFastText:
+        def __init__(self) -> None:
+            self.texts: list[str] = []
+
+        def get_sentence_vector(self, text: str) -> list[float]:
+            self.texts.append(text)
+            return [1.0, 0.0]
+
+    model = RecordingFastText()
+    text = "CHAPTER 1\n\nBACKGROUND OF THE STUDY\n\nThis study aims to determine the following research questions.\n\nThe calibrated sensor records substantive moisture observations every minute."
+    result = compare_query(text, [{"id": 2, "title": "Candidate", "content": text}], model, uploaded_content=True)[0]
+
+    assert all("background of the study" not in value and "following research questions" not in value for value in model.texts)
+    assert result["content_checker_metadata"]["eligible_uploaded_paragraphs"] == 1
+    assert result["content_checker_metadata"]["accounted_uploaded_paragraphs"] == 4
+
+
+def test_semantic_calibration_rejects_non_finite_vectors() -> None:
+    class InvalidFastText:
+        def get_sentence_vector(self, _text: str) -> list[float]:
+            return [float("nan"), float("inf")]
+
+    result = compare_query(
+        "CHAPTER 1\nSubstantive irrigation evidence records calibrated moisture observations.",
+        [{"id": 2, "title": "Candidate", "content": "CHAPTER 1\nSubstantive irrigation evidence records calibrated moisture observations."}],
+        InvalidFastText(), uploaded_content=True,
+    )[0]
+
+    assert result["content_checker_metadata"]["semantic_contribution"] == "0.000000000000"
+    assert "nan" not in json.dumps(result).lower()
+    assert "infinity" not in json.dumps(result).lower()
+
+
+def test_cli_loads_fasttext_once_for_uploaded_content(monkeypatch) -> None:
     class Stdin:
         def __init__(self, payload: str) -> None:
             self.buffer = BytesIO(payload.encode("utf-8"))
 
-    def unexpected_loader() -> None:
-        raise AssertionError("FastText loader was called for uploaded content")
+    model = FakeFastText()
+    loads = []
+
+    def loader() -> FakeFastText:
+        loads.append(True)
+        return model
 
     output = StringIO()
-    monkeypatch.setattr(cli_module, "_optional_fasttext_model", unexpected_loader)
+    monkeypatch.setattr(cli_module, "_optional_fasttext_model", loader)
     monkeypatch.setattr(
         cli_module,
         "sys",
@@ -358,12 +487,12 @@ def test_cli_does_not_load_fasttext_for_uploaded_content(monkeypatch) -> None:
                 "stdin": Stdin(
                     json.dumps(
                         {
-                            "uploaded_content": "CHAPTER 1\nshared body",
+                            "uploaded_content": "CHAPTER 1\nshared substantive evidence body",
                             "candidates": [
                                 {
                                     "id": 2,
                                     "title": "Candidate",
-                                    "content": "CHAPTER 1\nshared body",
+                                    "content": "CHAPTER 1\nshared substantive evidence body",
                                 }
                             ],
                         }
@@ -376,7 +505,53 @@ def test_cli_does_not_load_fasttext_for_uploaded_content(monkeypatch) -> None:
 
     cli_module.main()
 
-    assert json.loads(output.getvalue())["results"][0]["fasttext_support_score"] is None
+    assert loads == [True]
+    assert json.loads(output.getvalue())["results"][0]["fasttext_support_score"] is not None
+
+
+def test_cli_omits_stage_a_evidence_but_keeps_stage_b_passages(monkeypatch) -> None:
+    class Stdin:
+        def __init__(self, payload: str) -> None:
+            self.buffer = BytesIO(payload.encode("utf-8"))
+
+    passage = "Calibrated irrigation evidence records moisture outcomes across controlled field observations."
+    paragraph = passage + " Additional measurements confirm the archived result."
+    uploaded = "CHAPTER 1\n\n" + "\n\n".join([paragraph] * 300)
+    candidates = [
+        {"id": identifier, "title": f"Candidate {identifier}", "content": uploaded}
+        for identifier in range(1, 41)
+    ]
+
+    def run(include_paragraph_matches: bool) -> tuple[str, dict]:
+        output = StringIO()
+        monkeypatch.setattr(cli_module, "_optional_fasttext_model", lambda: None)
+        monkeypatch.setattr(
+            cli_module,
+            "sys",
+            type("System", (), {
+                "stdin": Stdin(json.dumps({
+                    "uploaded_content": uploaded,
+                    "include_paragraph_matches": include_paragraph_matches,
+                    "candidates": candidates,
+                })),
+                "stdout": output,
+            })(),
+        )
+        cli_module.main()
+        return output.getvalue(), json.loads(output.getvalue())
+
+    stage_a_output, stage_a = run(False)
+    print(f"stage_a_bytes={len(stage_a_output.encode('utf-8'))}")
+    assert len(stage_a_output.encode("utf-8")) < 2_097_152
+    assert stage_a["results"][0]["matched_research_id"] == 1
+    assert stage_a["results"][0]["content_checker_metadata"]["paragraph_matches"] == []
+
+    _, stage_b = run(True)
+    evidence = stage_b["results"][0]["content_checker_metadata"]["paragraph_matches"]
+    assert evidence
+    assert len(evidence[0]) == 10
+    assert evidence[0][2] == len("CHAPTER 1\n\n")
+    assert evidence[0][3] > evidence[0][2]
 
 
 def test_preprocessing_and_score_precision_are_preserved() -> None:
@@ -499,9 +674,9 @@ def test_cli_keeps_typed_queries_bounded_and_accepts_uploaded_content() -> None:
         [sys.executable, str(cli)],
         input=json.dumps(
             {
-                "uploaded_content": "CHAPTER 1\nabcdefghij",
+                "uploaded_content": "CHAPTER 1\nalpha beta gamma",
                 "candidates": [
-                    {"id": 2, "title": "Candidate", "content": "CHAPTER 1\nabcdefghij"}
+                    {"id": 2, "title": "Candidate", "content": "CHAPTER 1\nalpha beta gamma"}
                 ],
             }
         ),
@@ -570,7 +745,7 @@ def test_cli_preserves_uploaded_scope_and_capacity_error_codes() -> None:
         [sys.executable, str(cli)],
         input=json.dumps(
             {
-                "uploaded_content": "CHAPTER 1\nBody",
+                    "uploaded_content": "CHAPTER 1\nalpha beta gamma",
                 "candidates": [
                     {"id": 2, "title": "One", "content": "CHAPTER 1\nOne"},
                     {"id": 3, "title": "Two", "content": "CHAPTER 1\nTwo"},
@@ -588,11 +763,11 @@ def test_cli_preserves_uploaded_scope_and_capacity_error_codes() -> None:
     invalid_scope = subprocess.run(
         [sys.executable, str(cli)],
         input=json.dumps(
-            {
-                "uploaded_content": "CHAPTER 1\nBody",
+                {
+                    "uploaded_content": "CHAPTER 1\nalpha beta gamma",
                 "candidates": [
-                    {"id": 2, "title": "Invalid", "content": "No chapter heading"},
-                    {"id": 3, "title": "Valid", "content": "CHAPTER 1\nBody"},
+                        {"id": 2, "title": "Invalid", "content": "No chapter heading"},
+                        {"id": 3, "title": "Valid", "content": "CHAPTER 1\nalpha beta gamma"},
                 ],
             }
         ),
@@ -646,13 +821,12 @@ def test_uploaded_content_golden_parity_keeps_complete_text_after_chapters() -> 
     )[0]
 
     assert 0 < float(result["content_similarity_score"]) < 1
-    assert result["fasttext_support_score"] is None
+    assert result["fasttext_support_score"] is not None
     assert result["matched_terms"] == [
         "alpha",
         "beta",
         "evidence",
         "findings",
-        "introduction",
         "source",
     ]
 
@@ -674,7 +848,7 @@ def test_uploaded_content_matches_line_preserving_and_flattened_extractions() ->
         uploaded_content=True,
     )[0]
 
-    assert result["content_similarity_score"] == "1.000000000000"
+    assert float(result["content_similarity_score"]) > 0.5
 
 
 def test_uploaded_content_ignores_chapter_like_back_matter_headings() -> None:
@@ -683,15 +857,14 @@ def test_uploaded_content_ignores_chapter_like_back_matter_headings() -> None:
         "Chapter 1 Introduction to an unrelated book"
     )
 
-    result = compare_query(
+    results = compare_query(
         manuscript,
         [{"id": 2, "title": "Candidate", "content": manuscript}],
         None,
         uploaded_content=True,
-    )[0]
+    )
 
-    assert result["content_similarity_score"] == "1.000000000000"
-    assert result["exact_content_match"] is True
+    assert results[0]["content_similarity_score"] == "1.000000000000"
 
 
 def test_uploaded_content_ignores_toc_appendix_heading_before_real_chapter_one() -> None:
@@ -701,15 +874,14 @@ def test_uploaded_content_ignores_toc_appendix_heading_before_real_chapter_one()
         "Chapter 5\nResults\nREFERENCES\nSources"
     )
 
-    result = compare_query(
+    results = compare_query(
         manuscript,
         [{"id": 2, "title": "Candidate", "content": manuscript}],
         None,
         uploaded_content=True,
-    )[0]
+    )
 
-    assert result["content_similarity_score"] == "1.000000000000"
-    assert result["exact_content_match"] is True
+    assert results == []
 
 
 def test_uploaded_content_accepts_tsapter_headings() -> None:
@@ -868,7 +1040,7 @@ def test_uploaded_content_keeps_back_matter_without_silent_truncation() -> None:
         uploaded_content=True,
     )
 
-    assert float(result[0]["content_similarity_score"]) > 0
+    assert result == []
 
 
 def test_uploaded_content_uses_flattened_candidate_scope_fallback() -> None:

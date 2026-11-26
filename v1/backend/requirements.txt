@@ -1,4 +1,7 @@
-# FastText remains lazy-loaded so a missing model is a stable 503, not a startup leak.
+# Python 3.12 worker dependencies. Keep numerical libraries explicit because
+# paragraph scoring imports them directly rather than only through sklearn.
+numpy>=1.26,<3.0
+scipy>=1.11,<2.0
 scikit-learn>=1.5,<2.0
 PyMuPDF>=1.26,<2.0
 # fastText 0.9.3 is a source-only distribution written against pybind11 2.x.
@@ -6,4 +9,7 @@ PyMuPDF>=1.26,<2.0
 # needs, so keep this pin and install fastText with --no-build-isolation.
 # See README.md for the Windows compiler flags this build also requires.
 pybind11>=2.12,<3
-fasttext>=0.9.2,<0.10
+# Windows uses the verified CPython 3.12 x64 binary distribution documented in
+# docs/fasttext-model-manifest.v1.json. Linux builds upstream fasttext 0.9.2.
+fasttext-wheel==0.9.2; platform_system == "Windows" and python_version == "3.12"
+fasttext==0.9.2; platform_system != "Windows" and python_version == "3.12"

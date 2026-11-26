@@ -6,6 +6,7 @@ use App\Models\DocumentFile;
 use App\Models\ManuscriptSearchDocument;
 use App\Models\ResearchDocument;
 use App\Models\User;
+use App\Models\UserRole;
 use App\Services\ManuscriptSearchProjectionService;
 use App\Services\ManuscriptTextExtractionException;
 use App\Services\ManuscriptTextExtractor;
@@ -58,6 +59,23 @@ class ContentUploadSimilarityTest extends TestCase
         $this->as(User::factory()->create(['role' => 'panel', 'access_status' => 'active']))
             ->post('/api/similarity/content-upload', ['file' => $this->pdf()], $this->origin())
             ->assertForbidden();
+    }
+
+    public function test_research_office_reaches_the_same_content_upload_processing_path(): void
+    {
+        $extractor = Mockery::mock(ManuscriptTextExtractor::class);
+        $extractor->shouldReceive('extractRaw')->twice()->andReturn("CHAPTER 1\nShared calculation fixture");
+        $this->app->instance(ManuscriptTextExtractor::class, $extractor);
+
+        $researcher = $this->as($this->researcher())->post('/api/similarity/content-upload', [
+            'file' => $this->pdf(),
+        ], $this->origin())->assertOk();
+        $office = $this->as($this->researchOffice())->post('/api/similarity/content-upload', [
+            'file' => $this->pdf(),
+        ], $this->origin())->assertOk();
+
+        $this->assertSame($researcher->json('data'), $office->json('data'));
+        $this->assertSame('content-upload.v2', $office->json('contract_version'));
     }
 
     public function test_it_extracts_and_compares_a_temporary_upload_without_persisting_it(): void
@@ -178,7 +196,7 @@ class ContentUploadSimilarityTest extends TestCase
         $this->mock(ManuscriptSearchProjectionService::class)
             ->shouldReceive('hasCurrentSourceHash')->once()->with(Mockery::type(ResearchDocument::class), [$contentHash])->andReturnTrue()
             ->shouldReceive('isCurrentReadyProjection')->once()->andReturnFalse()
-            ->shouldReceive('currentCanonicalText')->once()->andReturn("CHAPTER 1\nExact manuscript body");
+            ->shouldReceive('currentCanonicalText')->never();
 
         $results = app(SimilarityProcessRunner::class)->runUploadedContentQuery(
             "CHAPTER 1\nExact manuscript body",
@@ -188,6 +206,70 @@ class ContentUploadSimilarityTest extends TestCase
 
         $this->assertSame('1.000000000000', $results[0]['content_similarity_score']);
         $this->assertSame($content->id, $research->files->firstWhere('content_sha256', $contentHash)->id);
+    }
+
+    public function test_identical_source_hash_uses_the_shared_upload_extraction_instead_of_a_flattened_projection(): void
+    {
+        config()->set('researchnav.similarity.python_binary', 'python');
+        config()->set('researchnav.similarity.cli_path', app_path('Services/similarity/cli.py'));
+        $text = "CHAPTER 1\n\nFirst substantive paragraph contains calibrated irrigation evidence with repeated field measurements.\n\nSecond substantive paragraph records crop moisture outcomes across multiple controlled observations.";
+        $research = $this->publicCandidate();
+        $this->trustedProjection($research, str_replace("\n", ' ', str_repeat($text.' ', 30)), config('researchnav.manuscript_search.extractor_version'));
+        $projectionService = Mockery::mock(ManuscriptSearchProjectionService::class);
+        $projectionService->shouldReceive('hasCurrentSourceHash')->once()->andReturnTrue();
+        $this->app->instance(ManuscriptSearchProjectionService::class, $projectionService);
+
+        $result = app(SimilarityProcessRunner::class)->runUploadedContentQuery(
+            $text,
+            collect([$research->load(['files', 'manuscriptSearchDocument'])]),
+            [str_repeat('b', 64)],
+        )[0];
+
+        $this->assertSame('1.000000000000', $result['content_similarity_score']);
+        $this->assertCount(2, $result['content_checker_metadata']['paragraph_matches']);
+        $this->assertSame([
+            'source_paragraph_index', 'candidate_paragraph_index',
+            'source_start_offset', 'source_end_offset',
+            'candidate_start_offset', 'candidate_end_offset',
+            'lexical_score', 'semantic_score', 'combined_score', 'classification',
+        ], array_keys($result['content_checker_metadata']['paragraph_matches'][0]));
+        $this->assertSame('exact', $result['content_checker_metadata']['paragraph_matches'][0]['classification']);
+        $this->assertSame(1, $result['content_checker_metadata']['paragraph_matches'][0]['source_paragraph_index']);
+        $this->assertSame('dependency_unavailable', $result['content_checker_metadata']['fasttext_availability']);
+        $this->assertNull($result['content_checker_metadata']['semantic_contribution']);
+        $this->assertSame(1, $result['content_checker_diagnostics']['shortlist_size']);
+        $this->assertSame(1, $result['content_checker_diagnostics']['identical_hash_extractions_reused']);
+    }
+
+    public function test_flattened_extraction_receives_remaining_budget_and_failure_does_not_abort_scoring(): void
+    {
+        config()->set('researchnav.similarity.python_binary', 'python');
+        config()->set('researchnav.similarity.cli_path', app_path('Services/similarity/cli.py'));
+        config()->set('researchnav.similarity.canonical_extraction_budget_seconds', 2);
+        $text = "CHAPTER 1\n\nSubstantive irrigation evidence records calibrated moisture observations.";
+        $failed = $this->publicCandidate();
+        $healthy = $this->publicCandidate();
+        $this->trustedProjection($failed, "CHAPTER 1\n".str_repeat('Substantive irrigation evidence records calibrated moisture observations ', 40));
+        $this->trustedProjection($healthy, $text);
+        $timeouts = [];
+        $projectionService = Mockery::mock(ManuscriptSearchProjectionService::class);
+        $projectionService->shouldReceive('hasCurrentSourceHash')->twice()->andReturnFalse();
+        $projectionService->shouldReceive('currentCanonicalText')->once()->withArgs(function ($candidate, $timeout) use (&$timeouts, $failed): bool {
+            $timeouts[] = $timeout;
+
+            return $candidate->is($failed) && is_float($timeout) && $timeout > 0 && $timeout <= 2;
+        })->andReturnNull();
+        $this->app->instance(ManuscriptSearchProjectionService::class, $projectionService);
+
+        $results = app(SimilarityProcessRunner::class)->runUploadedContentQuery(
+            $text,
+            collect([$failed, $healthy])->each->load(['files', 'manuscriptSearchDocument']),
+        );
+
+        $this->assertCount(1, $timeouts);
+        $this->assertSame($healthy->id, $results[0]['matched_research_id']);
+        $this->assertSame(1, $results[0]['content_checker_diagnostics']['extraction_failures_or_timeouts']);
+        $this->assertSame(1, $results[0]['content_checker_diagnostics']['degraded_candidates']);
     }
 
     public function test_it_orders_and_combines_a_folder_of_pdf_parts(): void
@@ -733,7 +815,16 @@ class ContentUploadSimilarityTest extends TestCase
 
     private function researcher(): User
     {
+        UserRole::query()->where('slug', UserRole::RESEARCHER)->update(['is_active' => true]);
+
         return User::factory()->create(['role' => 'researcher', 'access_status' => 'active']);
+    }
+
+    private function researchOffice(): User
+    {
+        UserRole::query()->where('slug', UserRole::RESEARCH_OFFICE)->update(['is_active' => true]);
+
+        return User::factory()->create(['role' => 'research-office', 'access_status' => 'active']);
     }
 
     private function publicCandidate(string $submissionStatus = 'archived'): ResearchDocument
@@ -767,7 +858,7 @@ class ContentUploadSimilarityTest extends TestCase
     /** @return array<string, string> */
     private function origin(): array
     {
-        return ['Origin' => 'http://localhost:5173'];
+        return ['Origin' => config('researchnav.allowed_origins.0')];
     }
 
     private function uploadRoot(): string

@@ -430,7 +430,7 @@ class PublicRepositorySimilarityService
         return $relations;
     }
 
-    private function configureMemoryLimit(): void
+    public function configureMemoryLimit(): void
     {
         $limit = (string) config('researchnav.similarity.php_memory_limit');
         if (preg_match('/\A(?:[1-9]\d{2}|[1-9]\d{3})M\z/', $limit) !== 1) {

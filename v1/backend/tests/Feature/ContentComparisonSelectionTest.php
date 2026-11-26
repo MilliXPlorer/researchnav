@@ -7,14 +7,18 @@ use App\Models\DocumentFile;
 use App\Models\ManuscriptSearchDocument;
 use App\Models\ResearchDocument;
 use App\Models\User;
+use App\Models\UserRole;
 use App\Services\ContentComparisonContextUnavailableException;
+use App\Services\ManuscriptTextExtractionException;
 use App\Services\ManuscriptTextExtractor;
 use App\Services\UploadedContentComparisonContext;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Mockery;
 use ReflectionMethod;
 use Tests\TestCase;
@@ -54,6 +58,8 @@ class ContentComparisonSelectionTest extends TestCase
             ->assertHeader('Cache-Control')
             ->assertJsonPath('comparison.default_candidate_id', $candidate->id)
             ->assertJsonPath('data.0.id', $candidate->id)
+            ->assertJsonPath('data.0.comparison_availability.available', true)
+            ->assertJsonPath('data.0.comparison_availability.reason', null)
             ->assertDontSee($candidateText);
         $this->assertStringContainsString('private', $upload->headers->get('Cache-Control'));
         $this->assertStringContainsString('no-store', $upload->headers->get('Cache-Control'));
@@ -97,6 +103,108 @@ class ContentComparisonSelectionTest extends TestCase
         $this->assertStringNotContainsString($source, (string) $audit->description);
         $this->assertStringNotContainsString($candidateText, (string) $audit->description);
         $this->assertStringNotContainsString($token, (string) $audit->description);
+
+        $this->as($researcher)->postJson("/api/similarity/content-comparisons/{$comparison}/selection", [
+            'candidate_id' => $candidate->id,
+            'selection_token' => $token,
+            'selection_correlation' => (string) Str::uuid(),
+        ], $this->origin())->assertOk()
+            ->assertJsonPath('source_text', $source)
+            ->assertJsonPath('candidate_text', $candidateText);
+    }
+
+    public function test_selection_applies_the_bounded_similarity_memory_policy_before_loading_a_large_context(): void
+    {
+        $previousLimit = ini_get('memory_limit');
+        $source = "CHAPTER 1\n".str_repeat('analytics platform predicts student performance using attendance assessment signals. ', 1500);
+        $candidate = $this->candidate($source);
+        $this->mockExtraction($source);
+        $researcher = $this->researcher();
+
+        try {
+            $upload = $this->as($researcher)->post('/api/similarity/content-upload', ['file' => $this->pdf()], $this->origin());
+            $upload->assertOk();
+            config()->set('researchnav.similarity.php_memory_limit', '512M');
+            ini_set('memory_limit', '128M');
+
+            $this->as($researcher)->postJson('/api/similarity/content-comparisons/'.$upload->json('comparison.id').'/selection', [
+                'candidate_id' => $candidate->id,
+                'selection_token' => $upload->json('data.0.comparison.selection_token'),
+                'selection_correlation' => 'e4b1febf-58ef-489b-b529-535fb16ad805',
+            ], $this->origin())->assertOk();
+
+            $this->assertSame('512M', ini_get('memory_limit'));
+        } finally {
+            $previousBytes = $this->memoryLimitBytes($previousLimit);
+            if ($previousBytes < 0 || memory_get_usage(true) <= $previousBytes) {
+                ini_set('memory_limit', $previousLimit);
+            }
+        }
+    }
+
+    public function test_one_invalid_candidate_scope_does_not_drop_other_ranked_comparisons(): void
+    {
+        $source = "CHAPTER 1\nShared analytics passage predicts student performance using attendance and assessment evidence.";
+        $valid = $this->candidate("CHAPTER 1\nShared analytics passage predicts student performance using attendance and assessment evidence.");
+        $invalid = $this->candidate('Archived text without a chapter heading but with shared analytics passage evidence.');
+        $this->mockExtraction($source);
+        $researcher = $this->researcher();
+
+        $upload = $this->as($researcher)->post('/api/similarity/content-upload', ['file' => $this->pdf()], $this->origin());
+
+        $upload->assertOk();
+        $rows = collect($upload->json('data'));
+        $validRow = $rows->firstWhere('id', $valid->id);
+        $invalidRow = $rows->firstWhere('id', $invalid->id);
+        $this->assertIsString($validRow['comparison']['selection_token'] ?? null);
+        $this->assertIsString($invalidRow['comparison']['selection_token'] ?? null);
+        $this->assertTrue($validRow['comparison_availability']['available']);
+        $this->assertTrue($invalidRow['comparison_availability']['available']);
+
+        $response = $this->as($researcher)->postJson('/api/similarity/content-comparisons/'.$upload->json('comparison.id').'/selection', [
+            'candidate_id' => $valid->id,
+            'selection_token' => $validRow['comparison']['selection_token'],
+            'selection_correlation' => 'e4b1febf-58ef-489b-b529-535fb16ad805',
+        ], $this->origin());
+
+        $response->assertOk()
+            ->assertJsonPath('selected_candidate.id', $valid->id)
+            ->assertJsonPath('source_text', $source)
+            ->assertJsonPath('candidate_text', "CHAPTER 1\nShared analytics passage predicts student performance using attendance and assessment evidence.");
+        $this->assertNotEmpty($response->json('passages'));
+    }
+
+    public function test_switching_ranked_results_returns_each_selected_body_and_its_passages(): void
+    {
+        $source = "CHAPTER 1\nShared analytics passage predicts student performance from attendance evidence.\n\nDistinct survey passage measures communication concerns among enrolled students.";
+        $exactBody = $source;
+        $partialBody = "CHAPTER 1\nDistinct survey passage measures communication concerns among university students.";
+        $exact = $this->candidate($exactBody);
+        $partial = $this->candidate($partialBody);
+        $this->mockExtraction($source);
+        $researcher = $this->researcher();
+
+        $upload = $this->as($researcher)->post('/api/similarity/content-upload', ['file' => $this->pdf()], $this->origin());
+        $upload->assertOk();
+        $rows = collect($upload->json('data'));
+        $comparison = $upload->json('comparison.id');
+
+        foreach ([[$exact, $exactBody], [$partial, $partialBody]] as [$candidate, $body]) {
+            $row = $rows->firstWhere('id', $candidate->id);
+            $this->assertTrue($row['comparison_availability']['available']);
+            $this->assertNull($row['comparison_availability']['reason']);
+            $response = $this->as($researcher)->postJson("/api/similarity/content-comparisons/{$comparison}/selection", [
+                'candidate_id' => $candidate->id,
+                'selection_token' => $row['comparison']['selection_token'],
+                'selection_correlation' => (string) Str::uuid(),
+            ], $this->origin());
+
+            $response->assertOk()
+                ->assertJsonPath('selected_candidate.id', $candidate->id)
+                ->assertJsonPath('source_text', $source)
+                ->assertJsonPath('candidate_text', $body);
+            $this->assertNotEmpty($response->json('passages'));
+        }
     }
 
     public function test_selection_rejects_another_users_context_tampered_tokens_and_stale_candidates(): void
@@ -128,22 +236,113 @@ class ContentComparisonSelectionTest extends TestCase
             ->assertConflict()->assertExactJson(['error' => 'CONTENT_COMPARISON_CATALOG_CHANGED']);
     }
 
-    public function test_selection_returns_a_sanitized_expiry_error_after_fifteen_minutes(): void
+    public function test_same_session_can_switch_ranked_comparisons_after_the_old_fifteen_minute_cutoff(): void
     {
         $source = "CHAPTER 1\nanalytics platform predicts student performance using attendance assessment signals course engagement intervention planning outcomes.";
-        $candidate = $this->candidate("CHAPTER 1\nanalytics platform predicts student performance using attendance assessment signals course engagement intervention planning outcomes.");
+        $first = $this->candidate($source);
+        $second = $this->candidate($source."\nAdditional archived evidence remains available for review.");
         $this->mockExtraction($source);
         $user = $this->researcher();
         $upload = $this->as($user)->post('/api/similarity/content-upload', ['file' => $this->pdf()], $this->origin());
         $upload->assertOk();
+        $rows = collect($upload->json('data'));
 
-        $this->travel(15)->minutes();
-        $this->as($user)->postJson('/api/similarity/content-comparisons/'.$upload->json('comparison.id').'/selection', [
+        $this->travel(16)->minutes();
+        foreach ([$first, $second] as $candidate) {
+            $row = $rows->firstWhere('id', $candidate->id);
+            $this->as($user)->postJson('/api/similarity/content-comparisons/'.$upload->json('comparison.id').'/selection', [
+                'candidate_id' => $candidate->id,
+                'selection_token' => $row['comparison']['selection_token'],
+                'selection_correlation' => (string) Str::uuid(),
+            ], $this->origin())->assertOk()->assertJsonPath('selected_candidate.id', $candidate->id);
+        }
+        $this->travelBack();
+    }
+
+    public function test_same_account_in_another_session_cannot_access_the_comparison(): void
+    {
+        $source = "CHAPTER 1\nanalytics platform predicts student performance using attendance assessment signals course engagement intervention planning outcomes.";
+        $candidate = $this->candidate($source);
+        $this->mockExtraction($source);
+        $user = $this->researcher();
+        $upload = $this->as($user)->post('/api/similarity/content-upload', ['file' => $this->pdf()], $this->origin());
+        $upload->assertOk();
+        $payload = [
             'candidate_id' => $candidate->id,
             'selection_token' => $upload->json('data.0.comparison.selection_token'),
-            'selection_correlation' => 'e4b1febf-58ef-489b-b529-535fb16ad805',
-        ], $this->origin())->assertStatus(410)->assertExactJson(['error' => 'CONTENT_COMPARISON_UNAVAILABLE']);
-        $this->travelBack();
+            'selection_correlation' => (string) Str::uuid(),
+        ];
+
+        $this->app['session']->driver()->invalidate();
+        $this->app['session']->driver()->regenerate(true);
+        $this->as($user)->postJson('/api/similarity/content-comparisons/'.$upload->json('comparison.id').'/selection', $payload, $this->origin())
+            ->assertStatus(410)->assertExactJson(['error' => 'CONTENT_COMPARISON_UNAVAILABLE']);
+    }
+
+    public function test_clear_invalidates_only_the_active_session_comparison(): void
+    {
+        $source = "CHAPTER 1\nanalytics platform predicts student performance using attendance assessment signals course engagement intervention planning outcomes.";
+        $candidate = $this->candidate($source);
+        $this->mockExtraction($source);
+        $user = $this->researcher();
+        $upload = $this->as($user)->post('/api/similarity/content-upload', ['file' => $this->pdf()], $this->origin());
+        $upload->assertOk();
+        $comparison = $upload->json('comparison.id');
+
+        $this->as($user)->deleteJson("/api/similarity/content-comparisons/{$comparison}", [], $this->origin())->assertNoContent();
+        $this->as($user)->postJson("/api/similarity/content-comparisons/{$comparison}/selection", [
+            'candidate_id' => $candidate->id,
+            'selection_token' => $upload->json('data.0.comparison.selection_token'),
+            'selection_correlation' => (string) Str::uuid(),
+        ], $this->origin())->assertStatus(410);
+    }
+
+    public function test_successful_new_check_replaces_the_session_context_but_failed_upload_keeps_it(): void
+    {
+        $source = "CHAPTER 1\nanalytics platform predicts student performance using attendance assessment signals course engagement intervention planning outcomes.";
+        $candidate = $this->candidate($source);
+        $this->mockExtraction($source);
+        $user = $this->researcher();
+        $first = $this->as($user)->post('/api/similarity/content-upload', ['file' => $this->pdf()], $this->origin());
+        $first->assertOk();
+        $firstId = $first->json('comparison.id');
+
+        $extractor = Mockery::mock(ManuscriptTextExtractor::class);
+        $extractor->shouldReceive('extractRaw')->once()->andThrow(new ManuscriptTextExtractionException('unreadable'));
+        $this->app->instance(ManuscriptTextExtractor::class, $extractor);
+        $this->as($user)->post('/api/similarity/content-upload', ['file' => $this->pdf()], $this->origin())->assertUnprocessable();
+        $this->as($user)->postJson("/api/similarity/content-comparisons/{$firstId}/selection", [
+            'candidate_id' => $candidate->id,
+            'selection_token' => $first->json('data.0.comparison.selection_token'),
+            'selection_correlation' => (string) Str::uuid(),
+        ], $this->origin())->assertOk();
+
+        $this->withoutMiddleware(ThrottleRequests::class);
+        $this->mockExtraction($source);
+        $second = $this->as($user)->post('/api/similarity/content-upload', ['file' => $this->pdf()], $this->origin());
+        $second->assertOk();
+        $this->assertNotSame($firstId, $second->json('comparison.id'));
+        $this->as($user)->postJson("/api/similarity/content-comparisons/{$firstId}/selection", [
+            'candidate_id' => $candidate->id,
+            'selection_token' => $first->json('data.0.comparison.selection_token'),
+            'selection_correlation' => (string) Str::uuid(),
+        ], $this->origin())->assertStatus(410);
+    }
+
+    public function test_logout_invalidates_the_current_session_comparison(): void
+    {
+        $source = "CHAPTER 1\nanalytics platform predicts student performance using attendance assessment signals course engagement intervention planning outcomes.";
+        $this->candidate($source);
+        $this->mockExtraction($source);
+        $user = $this->researcher();
+        $upload = $this->as($user)->post('/api/similarity/content-upload', ['file' => $this->pdf()], $this->origin());
+        $upload->assertOk();
+        $contexts = app(UploadedContentComparisonContext::class);
+        $path = (new ReflectionMethod($contexts, 'contextPath'))->invoke($contexts, $user, $upload->json('comparison.id'));
+        $this->assertTrue(File::isFile($path));
+
+        $this->as($user)->postJson('/api/auth/logout', [], $this->origin())->assertNoContent();
+        $this->assertFalse(File::exists($path));
     }
 
     public function test_selection_rejects_a_scoring_provenance_digest_mismatch(): void
@@ -177,6 +376,11 @@ class ContentComparisonSelectionTest extends TestCase
         $user = $this->researcher();
         $upload = $this->as($user)->post('/api/similarity/content-upload', ['file' => $this->pdf()], $this->origin());
         $upload->assertOk();
+        $contexts = app(UploadedContentComparisonContext::class);
+        $path = (new ReflectionMethod($contexts, 'contextPath'))->invoke($contexts, $user, $upload->json('comparison.id'));
+        $payload = json_decode(Crypt::decryptString(File::get($path)), true, 512, JSON_THROW_ON_ERROR);
+        $payload['candidates'][(string) $candidate->id]['paragraph_matches'] = [];
+        File::put($path, Crypt::encryptString(json_encode($payload, JSON_THROW_ON_ERROR)), true);
 
         $this->as($user)->postJson('/api/similarity/content-comparisons/'.$upload->json('comparison.id').'/selection', [
             'candidate_id' => $candidate->id,
@@ -207,13 +411,16 @@ class ContentComparisonSelectionTest extends TestCase
         $source = "CHAPTER 1\nanalytics platform predicts student performance using attendance assessment signals course engagement intervention planning outcomes.";
         $candidate = $this->candidate($source);
         $this->mockExtraction($source);
-        $this->mock(UploadedContentComparisonContext::class)
-            ->shouldReceive('create')->once()->andThrow(new ContentComparisonContextUnavailableException);
+        $contexts = $this->mock(UploadedContentComparisonContext::class);
+        $contexts->shouldReceive('sessionBinding')->once()->andReturn('test-session-binding');
+        $contexts->shouldReceive('create')->once()->andThrow(new ContentComparisonContextUnavailableException);
 
         $this->as($this->researcher())->post('/api/similarity/content-upload', ['file' => $this->pdf()], $this->origin())
             ->assertOk()
             ->assertJsonPath('data.0.id', $candidate->id)
             ->assertJsonPath('data.0.score_status', 'scored')
+            ->assertJsonPath('data.0.comparison_availability.available', false)
+            ->assertJsonPath('data.0.comparison_availability.reason', 'context_unavailable')
             ->assertJsonPath('comparison', null)
             ->assertJsonMissingPath('data.0.comparison');
     }
@@ -290,6 +497,8 @@ class ContentComparisonSelectionTest extends TestCase
 
     private function researcher(): User
     {
+        UserRole::query()->where('slug', UserRole::RESEARCHER)->update(['is_active' => true]);
+
         return User::factory()->create(['role' => 'researcher', 'access_status' => 'active']);
     }
 
@@ -306,6 +515,20 @@ class ContentComparisonSelectionTest extends TestCase
     /** @return array<string, string> */
     private function origin(): array
     {
-        return ['Origin' => 'http://localhost:5173'];
+        return ['Origin' => config('researchnav.allowed_origins.0')];
+    }
+
+    private function memoryLimitBytes(string|false $limit): int
+    {
+        if (! is_string($limit) || $limit === '-1') {
+            return -1;
+        }
+
+        return (int) $limit * match (strtolower(substr($limit, -1))) {
+            'g' => 1024 ** 3,
+            'm' => 1024 ** 2,
+            'k' => 1024,
+            default => 1,
+        };
     }
 }

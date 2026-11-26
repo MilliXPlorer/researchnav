@@ -10,6 +10,7 @@ use App\Services\AccountService;
 use App\Services\AuditService;
 use App\Services\CoordinatorInstituteScope;
 use App\Services\InvitationMailer;
+use App\Services\UploadedContentComparisonContext;
 use App\Services\UserSessionMapper;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -54,8 +55,16 @@ class ApiController extends Controller
             ->header('Vary', 'Cookie');
     }
 
-    public function logout(Request $request): Response
+    public function logout(Request $request, UploadedContentComparisonContext $contexts): Response
     {
+        $actor = $request->attributes->get('current_user');
+        if (! $actor instanceof User) {
+            $id = $request->session()->get('user_id');
+            $actor = is_string($id) && $id !== '' ? User::query()->find($id) : null;
+        }
+        if ($actor instanceof User) {
+            $contexts->clear($actor, $contexts->sessionBinding($request->session()), $request->session());
+        }
         Auth::guard()->logout();
         $request->session()->invalidate();
         $request->session()->regenerateToken();

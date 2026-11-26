@@ -88,7 +88,7 @@ class ManuscriptSearchProjectionService
         return $this->isCurrentReadyProjectionForSource($projection, $this->resolveSource($document)['source']);
     }
 
-    public function currentCanonicalText(ResearchDocument $document): ?string
+    public function currentCanonicalText(ResearchDocument $document, ?float $timeoutSeconds = null): ?string
     {
         $resolution = $this->resolveSource($document);
         if ($resolution['state'] !== 'source' || $resolution['source']['has_doc']) {
@@ -100,7 +100,7 @@ class ManuscriptSearchProjectionService
             $files = isset($source['files']) ? $source['files'] : [$source];
             $parts = [];
             foreach ($files as $index => $file) {
-                $parts[] = ['index' => $index, 'text' => $this->extractor->extractRaw($file['path'])];
+                $parts[] = ['index' => $index, 'text' => $this->extractor->extractRaw($file['path'], $timeoutSeconds)];
             }
 
             return app(UploadedContentSimilarityService::class)->canonicalText($parts);

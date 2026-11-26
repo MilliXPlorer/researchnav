@@ -15,6 +15,7 @@ use App\Policies\ResearchDocumentPolicy;
 use App\Services\AuditService;
 use App\Services\ContentComparisonCapacityException;
 use App\Services\ContentComparisonContextUnavailableException;
+use App\Services\ContentUploadRuntimeDiagnostics;
 use App\Services\PassageLocator;
 use App\Services\PublicManuscriptAvailability;
 use App\Services\PublicRepositorySimilarityCapacityException;
@@ -121,11 +122,23 @@ class SimilarityController extends DomainController
             // successful global score into an error merely because its temporary
             // encrypted context could not be created.
             try {
-                $comparison = $contexts->create($actor, $result['extracted_text'], $result['matches'], $rows);
+                $sessionBinding = $contexts->sessionBinding($request->session());
+                $comparison = $contexts->create($actor, $sessionBinding, $result['extracted_text'], $result['matches'], $rows);
             } catch (ContentComparisonContextUnavailableException) {
                 $comparison = null;
             }
+            foreach ($rows as &$row) {
+                if (! is_array($row)) {
+                    continue;
+                }
+                $row['comparison_availability'] = [
+                    'available' => false,
+                    'reason' => $comparison === null ? 'context_unavailable' : 'evidence_unavailable',
+                ];
+            }
+            unset($row);
             if ($comparison !== null) {
+                $contexts->replace($comparison['id'], $actor, $sessionBinding, $request->session());
                 foreach ($rows as $rank => &$row) {
                     if (! is_array($row)) {
                         continue;
@@ -136,6 +149,9 @@ class SimilarityController extends DomainController
                         'selection_token' => $comparison['selections'][$candidateId] ?? null,
                         'rank' => $rank + 1,
                     ];
+                    if (is_string($row['comparison']['selection_token'])) {
+                        $row['comparison_availability'] = ['available' => true, 'reason' => null];
+                    }
                 }
                 unset($row);
             }
@@ -148,7 +164,6 @@ class SimilarityController extends DomainController
                 'extracted_text' => $result['extracted_text'],
                 'comparison' => $comparison === null ? null : [
                     'id' => $comparison['id'],
-                    'expires_at' => $comparison['expires_at'],
                     'default_candidate_id' => $comparison['default_candidate_id'],
                 ],
             ]);
@@ -168,7 +183,9 @@ class SimilarityController extends DomainController
             return response()->json(['error' => 'SIMILARITY_CATALOG_CHANGED'], 409);
         } catch (SimilarityUnavailableException) {
             return response()->json(['error' => 'SIMILARITY_UNAVAILABLE'], 503);
-        } catch (SimilarityProcessException) {
+        } catch (SimilarityProcessException $exception) {
+            app(ContentUploadRuntimeDiagnostics::class)->record('similarity_processing', $exception);
+
             return response()->json(['error' => 'SIMILARITY_PROCESS_FAILED'], 502);
         }
     }
@@ -179,13 +196,20 @@ class SimilarityController extends DomainController
         UploadedContentComparisonContext $contexts,
         PassageLocator $locator,
         PublicManuscriptAvailability $manuscripts,
+        PublicRepositorySimilarityService $similarity,
     ) {
         set_time_limit(max(1, (int) config('researchnav.similarity.comparison_timeout_seconds')) + 5);
         $actor = $this->actor($request);
         if (! $actor instanceof User) {
             return $this->privateResponse(['error' => 'AUTHENTICATION_REQUIRED'], 401);
         }
-        $context = $contexts->get($actor, $comparison);
+        $similarity->configureMemoryLimit();
+        $context = $contexts->get(
+            $actor,
+            $contexts->sessionBinding($request->session()),
+            $contexts->activeId($request->session()),
+            $comparison,
+        );
         if ($context['state'] !== 'ready') {
             return $this->privateResponse(['error' => 'CONTENT_COMPARISON_UNAVAILABLE'], 410);
         }
@@ -286,10 +310,50 @@ class SimilarityController extends DomainController
         ]);
     }
 
+    public function clearContentComparison(
+        Request $request,
+        string $comparison,
+        UploadedContentComparisonContext $contexts,
+    ) {
+        $actor = $this->actor($request);
+        if (! $actor instanceof User) {
+            return $this->privateResponse(['error' => 'AUTHENTICATION_REQUIRED'], 401);
+        }
+        $contexts->clear($actor, $contexts->sessionBinding($request->session()), $request->session(), $comparison);
+
+        return $this->privateResponse([], 204);
+    }
+
     /** @param array<string, mixed> $data */
     private function privateResponse(array $data, int $status = 200)
     {
         return response()->json($data, $status)->header('Cache-Control', 'private, no-store, max-age=0');
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    private function paragraphPassages(mixed $matches): array
+    {
+        if (! is_array($matches)) {
+            return [];
+        }
+
+        return collect($matches)->filter(fn ($match): bool => is_array($match)
+            && in_array($match['classification'] ?? null, ['exact', 'partial', 'semantic'], true)
+            && is_int($match['source_start_offset'] ?? null)
+            && is_int($match['source_end_offset'] ?? null)
+            && is_int($match['candidate_start_offset'] ?? null)
+            && is_int($match['candidate_end_offset'] ?? null)
+            && $match['source_end_offset'] > $match['source_start_offset']
+            && $match['candidate_end_offset'] > $match['candidate_start_offset'])
+            ->sortBy(['source_start_offset', 'candidate_start_offset'])
+            ->map(fn (array $match): array => [
+                'type' => $match['classification'],
+                'evidence_score' => (float) $match['combined_score'],
+                'source' => ['start_offset' => $match['source_start_offset'], 'end_offset' => $match['source_end_offset']],
+                'candidate' => ['start_offset' => $match['candidate_start_offset'], 'end_offset' => $match['candidate_end_offset']],
+            ])->values()->all();
     }
 
     private function validScopeRange(string $text, mixed $start, mixed $end): bool

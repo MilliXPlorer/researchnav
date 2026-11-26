@@ -221,6 +221,47 @@ describe("SSR gateway", () => {
     await expect(response.json()).resolves.toEqual({ data: [] });
   });
 
+  it("ends a content upload cleanly when its finite upstream deadline expires", async () => {
+    const apiOrigin = await upstream((_request, response) => {
+      setTimeout(() => {
+        if (!response.destroyed) {
+          response.setHeader("content-type", "application/json");
+          response.end(JSON.stringify({ data: [] }));
+        }
+      }, 250);
+    });
+    const app = await createApp({
+      production: true,
+      publicOrigin: "https://researchnav.example.test",
+      apiOrigin,
+      apiTimeoutMs: 100,
+      contentUploadTimeoutMs: 150,
+      template,
+      renderer: {
+        render: async () => ({
+          appHtml: "",
+          serializedState: "{}",
+          statusCode: 200,
+          setCookies: [],
+        }),
+      },
+    });
+    const origin = await listen(app);
+    const started = performance.now();
+
+    const response = await fetch(`${origin}/api/similarity/content-upload`, {
+      method: "POST",
+      headers: { "content-type": "multipart/form-data; boundary=test" },
+      body: "--test--\r\n",
+    });
+
+    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(response.status).toBe(504);
+    await expect(response.json()).resolves.toEqual({
+      error: "API_UPSTREAM_TIMEOUT",
+    });
+  });
+
   it("returns JSON 502 when the API upstream is unavailable", async () => {
     const unavailable = http.createServer();
     const apiOrigin = await listen(unavailable);

@@ -105,10 +105,10 @@ export async function createApp(options = {}) {
   const contentUploadTimeoutMs = configuredInteger(
     options.contentUploadTimeoutMs ??
       process.env.SSR_CONTENT_UPLOAD_TIMEOUT_MS ??
-      120_000,
+      300_000,
     "SSR_CONTENT_UPLOAD_TIMEOUT_MS",
     100,
-    180_000,
+    300_000,
   );
   const repositorySimilarityTimeoutMs = configuredInteger(
     options.repositorySimilarityTimeoutMs ??
@@ -133,8 +133,6 @@ export async function createApp(options = {}) {
   const proxy = httpProxy.createProxyServer({
     target: apiOrigin,
     xfwd: true,
-    proxyTimeout: apiTimeoutMs,
-    timeout: apiTimeoutMs,
   });
   let vite;
   let template = options.template;
@@ -209,18 +207,31 @@ export async function createApp(options = {}) {
         : isRepositorySimilarity
           ? repositorySimilarityTimeoutMs
           : apiTimeoutMs;
-      request.setTimeout(requestTimeoutMs);
+      let upstreamRequest;
+      const deadline = setTimeout(() => {
+        if (!response.headersSent) {
+          response.status(504).json({ error: "API_UPSTREAM_TIMEOUT" });
+        }
+        upstreamRequest?.destroy();
+      }, requestTimeoutMs);
+      response.once("finish", () => clearTimeout(deadline));
+      response.once("close", () => clearTimeout(deadline));
 
-      proxy.web(
+      proxy.once("proxyReq", (proxyRequest) => {
+        upstreamRequest = proxyRequest;
+      });
+      const proxyRequest = proxy.web(
         request,
         response,
-        { timeout: requestTimeoutMs, proxyTimeout: requestTimeoutMs },
+        {},
         () => {
           if (!response.headersSent) {
             response.status(502).json({ error: "API_UPSTREAM_UNAVAILABLE" });
           }
         },
       );
+      deadline.unref?.();
+      return proxyRequest;
     } catch {
       response.status(400).send("Bad Request");
     }

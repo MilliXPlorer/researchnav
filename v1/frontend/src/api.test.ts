@@ -1718,6 +1718,7 @@ describe("similarity API", () => {
       extractedText: "CHAPTER 1\nManuscript text",
       comparison: null,
       candidateSelections: {},
+      comparisonAvailability: {},
     });
 
     const [, init] = fetchMock.mock.calls[0];

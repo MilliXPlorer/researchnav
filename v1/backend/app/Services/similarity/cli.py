@@ -50,6 +50,14 @@ MAX_CONTENT_LENGTH = _bounded_environment_integer(
 )
 
 
+def _semantic_calibration() -> dict[str, Any]:
+    try:
+        value = json.loads(os.environ.get("SIMILARITY_CONTENT_SEMANTIC_CALIBRATION", "{}"))
+    except json.JSONDecodeError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
 def _error(code: str, exit_code: int) -> NoReturn:
     sys.stdout.write(json.dumps({"error": {"code": code}}, separators=(",", ":")))
     sys.stdout.flush()
@@ -140,8 +148,13 @@ def _query_payload(raw: str) -> tuple[str, list[dict[str, Any]]]:
 
 def _uploaded_content_payload(raw: str) -> tuple[str, list[dict[str, Any]]]:
     value = json.loads(raw)
-    if not isinstance(value, dict) or set(value) != {"uploaded_content", "candidates"}:
+    if not isinstance(value, dict) or set(value) not in (
+        {"uploaded_content", "candidates"},
+        {"uploaded_content", "candidates", "include_paragraph_matches"},
+    ):
         raise InvalidWorkerInput("Invalid uploaded content payload.")
+    if not isinstance(value.get("include_paragraph_matches", True), bool):
+        raise InvalidWorkerInput("Invalid paragraph match mode.")
     uploaded_content = value["uploaded_content"]
     if (
         not isinstance(uploaded_content, str)
@@ -249,10 +262,10 @@ def main() -> None:
             is_public_query = False
             is_uploaded_content = False
             is_comparison_scopes = True
-        elif isinstance(value, dict) and set(value) == {
-            "uploaded_content",
-            "candidates",
-        }:
+        elif isinstance(value, dict) and set(value) in (
+            {"uploaded_content", "candidates"},
+            {"uploaded_content", "candidates", "include_paragraph_matches"},
+        ):
             query, candidates = _uploaded_content_payload(raw)
             is_public_query = True
             is_uploaded_content = True
@@ -287,14 +300,13 @@ def main() -> None:
                     scope = _uploaded_content_scope(item["text"])
                     scopes.append({
                         "id": item["id"],
-                        "text": scope.text,
                         "source_start": scope.source_start,
                         "source_end": scope.source_end,
                     })
                 except InvalidUploadedContentScope:
                     # Upload scoring silently excludes malformed candidate
                     # scopes; preserve that behavior for provenance collection.
-                    scopes.append({"id": item["id"], "text": None, "source_start": None, "source_end": None})
+                    scopes.append({"id": item["id"], "source_start": None, "source_end": None})
             results = {"scopes": scopes}
         elif is_scope_diagnostic:
             results = uploaded_content_scope_diagnostic(query, require_chapter_one)
@@ -302,7 +314,16 @@ def main() -> None:
             if is_uploaded_content:
                 # Upload content is fully deterministic and must not even load
                 # optional FastText support.
-                results = compare_query(query, candidates, None, uploaded_content=True)
+                results = compare_query(
+                    query,
+                    candidates,
+                    _optional_fasttext_model(),
+                    uploaded_content=True,
+                    semantic_calibration=_semantic_calibration(),
+                )
+                if not value.get("include_paragraph_matches", True):
+                    for result in results:
+                        result["content_checker_metadata"]["paragraph_matches"] = []
             else:
                 # TF-IDF/cosine remains the official rank. FastText contributes
                 # an independent semantic support score when configured.

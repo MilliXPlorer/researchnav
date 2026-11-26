@@ -1810,6 +1810,10 @@ export interface PublicRepositorySimilarityResource extends PublicResearchResour
     selection_token: string | null;
     rank: number;
   } | null;
+  comparison_availability?: {
+    available: boolean;
+    reason: "evidence_unavailable" | "context_unavailable" | null;
+  };
 }
 
 export interface PublicRepositorySimilarityResponse {
@@ -1823,13 +1827,13 @@ export interface ContentUploadSimilarityResult {
   fileName: string;
   diagnostics: ContentUploadFileDiagnostic[];
   extractedText: string;
-  comparison: ContentComparisonContext | null;
-  candidateSelections: Record<string, ContentComparisonCandidateSelection>;
+    comparison: ContentComparisonContext | null;
+    candidateSelections: Record<string, ContentComparisonCandidateSelection>;
+    comparisonAvailability: Record<string, { available: boolean; reason: string | null }>;
 }
 
 export interface ContentComparisonContext {
   id: string;
-  expiresAt: string | null;
   defaultCandidateId: string | null;
 }
 
@@ -2225,7 +2229,6 @@ export async function checkContentUploadSimilarity(
       extracted_text?: string;
       comparison?: {
         id: string;
-        expires_at?: string | null;
         default_candidate_id?: number | string | null;
       } | null;
       file_diagnostics?: Array<{
@@ -2253,6 +2256,15 @@ export async function checkContentUploadSimilarity(
         : [];
     }),
   );
+  const comparisonAvailability = Object.fromEntries(
+    (response.data ?? []).map((item) => [
+      String(item.id),
+      item.comparison_availability ?? {
+        available: Boolean(item.comparison?.selection_token),
+        reason: item.comparison?.selection_token ? null : "evidence_unavailable",
+      },
+    ]),
+  );
   return {
     matches: (response.data ?? []).map(toResearchRecord),
     fileName:
@@ -2273,7 +2285,6 @@ export async function checkContentUploadSimilarity(
     comparison: response.comparison
       ? {
           id: response.comparison.id,
-          expiresAt: response.comparison.expires_at ?? null,
           defaultCandidateId:
             response.comparison.default_candidate_id === null ||
             response.comparison.default_candidate_id === undefined
@@ -2282,6 +2293,7 @@ export async function checkContentUploadSimilarity(
         }
       : null,
     candidateSelections,
+    comparisonAvailability,
   };
 }
 
@@ -2342,6 +2354,17 @@ export async function selectContentComparison(
     candidateText: response.candidate_text,
     passages: response.passages ?? [],
   };
+}
+
+export async function clearContentComparison(
+  comparisonId: string,
+  fetcher: ApiFetch = globalThis.fetch,
+): Promise<void> {
+  await apiRequest(
+    `/api/similarity/content-comparisons/${encodeURIComponent(comparisonId)}`,
+    { method: "DELETE" },
+    fetcher,
+  );
 }
 
 export async function listPersistedSimilarityResults(

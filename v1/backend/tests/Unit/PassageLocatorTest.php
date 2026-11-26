@@ -49,6 +49,18 @@ class PassageLocatorTest extends TestCase
         ));
     }
 
+    public function test_it_rejects_shared_structural_headings_and_generic_templates(): void
+    {
+        $source = "CHAPTER 1\nTHE PROBLEM AND ITS SCOPE\nBackground of the Study\nThis study aims to determine the following research questions.";
+        $candidate = "CHAPTER 1\nTHE PROBLEM AND ITS SCOPE\nBackground of the Study\nThis study aims to determine the following research questions.";
+
+        $this->assertSame([], app(PassageLocator::class)->locate($source, $candidate));
+        $this->assertSame([], app(PassageLocator::class)->locate(
+            'CHAPTER 1 study and research of data in analysis and unique',
+            'CHAPTER 1 study or research by data on analysis and other',
+        ));
+    }
+
     public function test_it_coalesces_a_long_exact_match_into_one_maximal_passage(): void
     {
         $terms = array_map(fn (int $number): string => "evidence{$number}", range(1, 30));

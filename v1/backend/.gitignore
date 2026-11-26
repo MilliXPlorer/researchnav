@@ -29,5 +29,6 @@ Thumbs.db
 *.zip
 *.7z
 /storage/logs/
+/storage/runtime/**
 /database/backups/
 /check_candidates_now.php

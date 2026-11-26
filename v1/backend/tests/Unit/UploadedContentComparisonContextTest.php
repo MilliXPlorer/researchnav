@@ -12,9 +12,9 @@ use Tests\TestCase;
 
 class UploadedContentComparisonContextTest extends TestCase
 {
-    public function test_expired_context_is_physically_deleted_on_read(): void
+    public function test_abandoned_context_is_physically_deleted_after_the_bounded_session_window(): void
     {
-        config()->set('researchnav.similarity.upload_text_cache_ttl_seconds', 1);
+        config()->set('session.lifetime', 1);
         $context = app(UploadedContentComparisonContext::class);
         $user = $this->user(42);
         $candidate = new ResearchDocument;
@@ -23,7 +23,7 @@ class UploadedContentComparisonContextTest extends TestCase
         $candidate->setRelation('authors', new Collection);
         $candidate->setRelation('sdgs', new Collection);
         $candidate->setRelation('manuscriptSearchDocument', null);
-        $created = $context->create($user, 'CHAPTER 1 alpha beta gamma delta epsilon', [[
+        $created = $context->create($user, 'session-a', 'CHAPTER 1 alpha beta gamma delta epsilon', [[
             'research' => $candidate,
             'comparison_provenance' => [
                 'candidate_body_sha256' => hash('sha256', 'candidate'),
@@ -42,7 +42,7 @@ class UploadedContentComparisonContextTest extends TestCase
         $this->assertNotNull($created);
         $path = (new ReflectionMethod($context, 'contextPath'))->invoke($context, $user, $created['id']);
         $this->assertTrue(File::isFile($path));
-        $this->travel(1)->second();
+        $this->travel(3601)->seconds();
         File::put($path.'.tmp.in-progress', 'not a published context');
         $context->pruneExpired();
         $this->assertFalse(File::exists($path));
@@ -54,7 +54,7 @@ class UploadedContentComparisonContextTest extends TestCase
 
     public function test_zero_matches_do_not_create_a_context_or_retain_source_text(): void
     {
-        $this->assertNull(app(UploadedContentComparisonContext::class)->create($this->user(42), 'private uploaded text', [], []));
+        $this->assertNull(app(UploadedContentComparisonContext::class)->create($this->user(42), 'session-a', 'private uploaded text', [], []));
     }
 
     private function user(int $id): User

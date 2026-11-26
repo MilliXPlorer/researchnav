@@ -4451,6 +4451,7 @@ p {
 .checker-match-list > li { position: relative; }
 .checker-match-list > li.is-selected { border-color: var(--moss-bright); background: #edf8f0; box-shadow: inset 3px 0 var(--moss); }
 .checker-match-select { position: absolute; inset: 0 50px 0 0; z-index: 1; border: 0; background: transparent; cursor: pointer; }
+.checker-match-select:disabled { cursor: not-allowed; }
 .checker-match-copy, .checker-match-rank, .checker-match-score, .checker-match-action { position: relative; z-index: 2; pointer-events: none; }
 .checker-match-action { pointer-events: auto; }
 .checker-match-select:focus-visible { outline: 3px solid var(--moss-bright); outline-offset: -3px; }
