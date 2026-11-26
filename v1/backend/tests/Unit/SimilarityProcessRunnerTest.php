@@ -2,6 +2,10 @@
 
 namespace Tests\Unit;
 
+use App\Models\ManuscriptSearchDocument;
+use App\Models\ResearchDocument;
+use App\Services\ContentCheckerDeadline;
+use App\Services\ManuscriptSearchProjectionService;
 use App\Services\SimilarityProcessException;
 use App\Services\SimilarityProcessRunner;
 use Illuminate\Http\Client\ConnectionException;
@@ -239,9 +243,9 @@ class SimilarityProcessRunnerTest extends TestCase
             ), 200),
 
             'http://127.0.0.1:18765/uploaded-content' => Http::response([
-            'results' => [],
-            'worker_pid' => 123,
-            'model_sha256' => str_repeat('b', 64),
+                'results' => [],
+                'worker_pid' => 123,
+                'model_sha256' => str_repeat('b', 64),
             ], 200),
         ]);
 
@@ -251,5 +255,228 @@ class SimilarityProcessRunnerTest extends TestCase
         );
 
         $this->executeUpload();
+    }
+
+    public function test_worker_budget_respects_remaining_deadline(): void
+    {
+        config([
+            'researchnav.similarity.persistent_worker_request_timeout_seconds' => 180,
+        ]);
+
+        Http::fake([
+            'http://127.0.0.1:18765/ready' => Http::response($this->readinessResponse(), 200),
+            'http://127.0.0.1:18765/uploaded-content' => Http::response(['results' => []], 200),
+        ]);
+
+        $runner = new SimilarityProcessRunner;
+        $method = new ReflectionMethod(
+            SimilarityProcessRunner::class,
+            'executeUploadedContent'
+        );
+
+        $deadline = new ContentCheckerDeadline(15.0);
+
+        $this->assertSame(['results' => []], $method->invoke(
+            $runner,
+            [
+                'uploaded_content' => "CHAPTER 1\n\nResearch methodology.",
+                'candidates' => [],
+            ],
+            'stage_a',
+            $deadline,
+        ));
+
+        Http::assertSent(function ($request): bool {
+            if (! str_ends_with($request->url(), '/uploaded-content')) {
+                return false;
+            }
+
+            $values = $request->header('X-Content-Checker-Budget-Milliseconds');
+
+            if (count($values) !== 1 || ! ctype_digit($values[0])) {
+                return false;
+            }
+
+            $budget = (int) $values[0];
+
+            return $budget > 0 && $budget <= 10000;
+        });
+
+        Http::assertSentCount(2);
+    }
+
+    public function test_readiness_redirect_is_rejected(): void
+    {
+        Http::fake([
+            'http://127.0.0.1:18765/ready' => Http::response(
+                '',
+                302,
+                ['Location' => 'https://example.invalid/ready']
+            ),
+        ]);
+
+        try {
+            $this->executeUpload();
+            $this->fail('Worker readiness redirect was accepted.');
+        } catch (SimilarityProcessException $exception) {
+            $this->assertSame(
+                'Similarity worker is not ready.',
+                $exception->getMessage()
+            );
+        }
+
+        Http::assertSentCount(1);
+    }
+
+    public function test_comparison_redirect_is_rejected(): void
+    {
+        Http::fake([
+            'http://127.0.0.1:18765/ready' => Http::response($this->readinessResponse(), 200),
+            'http://127.0.0.1:18765/uploaded-content' => Http::response(
+                '',
+                307,
+                ['Location' => 'https://example.invalid/uploaded-content']
+            ),
+        ]);
+
+        try {
+            $this->executeUpload();
+            $this->fail('Worker comparison redirect was accepted.');
+        } catch (SimilarityProcessException $exception) {
+            $this->assertSame(
+                'Similarity worker returned an unsuccessful status.',
+                $exception->getMessage()
+            );
+        }
+
+        Http::assertSentCount(2);
+    }
+
+    private function provenanceResults(bool $failedCandidate = false, bool $failedSource = false): array
+    {
+        config([
+            'researchnav.similarity.persistent_worker_url' => '',
+            'researchnav.similarity.persistent_worker_token' => '',
+            'researchnav.similarity.comparison_scope_failure_for_testing' => false,
+            'researchnav.similarity.fasttext_model_path' => '',
+            'researchnav.similarity.timeout_seconds' => 20,
+            'researchnav.similarity.content_shortlist_size' => 20,
+        ]);
+
+        Http::fake();
+
+        $projectionService = $this->mock(
+            ManuscriptSearchProjectionService::class
+        );
+
+        $projectionService->shouldReceive('hasCurrentSourceHash')
+            ->twice()
+            ->andReturn(false);
+
+        $projectionService->shouldNotReceive('currentCanonicalText');
+
+        $bodies = [
+            101 => $failedCandidate
+                ? "TEST_SCOPE_PREFIX\nCHAPTER 1\nWORKER_SCOPE_FAILURE Candidate body."
+                : "TEST_SCOPE_PREFIX\nCHAPTER 1\nFirst candidate body.",
+            102 => "TEST_SCOPE_PREFIX\nCHAPTER 1\nHealthy candidate body.",
+        ];
+
+        $candidates = collect();
+
+        foreach ($bodies as $id => $body) {
+            $candidate = new ResearchDocument;
+            $candidate->forceFill([
+                'id' => $id,
+                'title' => 'Test candidate '.$id,
+            ]);
+
+            $projection = new ManuscriptSearchDocument;
+            $projection->forceFill(['body_text' => $body]);
+
+            $candidate->setRelation('manuscriptSearchDocument', $projection);
+            $candidate->setRelation('files', collect());
+
+            $candidates->push($candidate);
+        }
+
+        $source = $failedSource
+            ? "TEST_SCOPE_PREFIX\nCHAPTER 1\nWORKER_SCOPE_FAILURE Source body."
+            : "TEST_SCOPE_PREFIX\nCHAPTER 1\nUploaded source body.";
+
+        $results = (new SimilarityProcessRunner)->runUploadedContentQuery(
+            $source,
+            $candidates,
+            [],
+            new ContentCheckerDeadline(30.0),
+        );
+
+        Http::assertNothingSent();
+
+        $this->assertCount(2, $results);
+        $this->assertSame([101, 102], array_column($results, 'matched_research_id'));
+
+        return $results;
+    }
+
+    public function test_provenance_successful_batch_retains_scoped_text(): void
+    {
+        $results = $this->provenanceResults();
+
+        foreach ($results as $result) {
+            $provenance = $result['comparison_provenance'];
+
+            $this->assertSame(17, $provenance['source_scope_start']);
+            $this->assertSame(17, $provenance['candidate_scope_start']);
+            $this->assertStringNotContainsString(
+                'TEST_SCOPE_PREFIX',
+                $provenance['candidate_scope'],
+            );
+        }
+    }
+
+    public function test_provenance_recovers_healthy_candidates_after_batch_failure(): void
+    {
+        $results = $this->provenanceResults(failedCandidate: true);
+
+        $failed = $results[0]['comparison_provenance'];
+        $healthy = $results[1]['comparison_provenance'];
+
+        $this->assertSame(17, $healthy['source_scope_start']);
+        $this->assertSame(17, $healthy['candidate_scope_start']);
+
+        $this->assertStringNotContainsString(
+            'TEST_SCOPE_PREFIX',
+            $healthy['candidate_scope'],
+        );
+
+        $this->assertSame(0, $failed['candidate_scope_start']);
+        $this->assertSame(
+            $failed['candidate_body'],
+            $failed['candidate_scope'],
+        );
+
+        $this->assertSame(
+            mb_strlen($failed['candidate_body']),
+            $failed['candidate_scope_end'],
+        );
+
+        $this->assertSame(
+            hash('sha256', $healthy['candidate_scope']),
+            $healthy['candidate_scope_sha256'],
+        );
+    }
+
+    public function test_provenance_source_failure_preserves_ranked_scores(): void
+    {
+        $results = $this->provenanceResults(failedSource: true);
+
+        foreach ($results as $result) {
+            $this->assertArrayNotHasKey('comparison_provenance', $result);
+            $this->assertSame(
+                '0.500000000000',
+                $result['content_similarity_score'],
+            );
+        }
     }
 }

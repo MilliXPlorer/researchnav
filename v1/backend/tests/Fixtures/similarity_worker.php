@@ -9,7 +9,7 @@ if (is_array($comparisonScopes)) {
     }
     echo json_encode(['scopes' => array_map(static fn (array $record): array => [
         'id' => $record['id'],
-        'source_start' => 0,
+        'source_start' => str_starts_with($record['text'], 'TEST_SCOPE_PREFIX') ? 17 : 0,
         'source_end' => mb_strlen($record['text']),
     ], $comparisonScopes)], JSON_THROW_ON_ERROR);
     exit(0);
@@ -91,11 +91,16 @@ if (array_key_exists('query', $payload) || array_key_exists('uploaded_content', 
         : $payload['candidates'];
     echo json_encode(['results' => array_map(static fn (array $candidate): array => [
         'matched_research_id' => $candidate['id'],
-        'title_similarity_score' => $score,
+        'title_similarity_score' => array_key_exists('uploaded_content', $payload) ? '0.000000000000' : $score,
         'content_similarity_score' => $score,
         'matched_terms' => [],
         'fasttext_support_score' => null,
-        ...(array_key_exists('uploaded_content', $payload) ? ['exact_content_match' => false] : []),
+        ...(array_key_exists('uploaded_content', $payload) ? [
+            'exact_content_match' => false,
+            'content_checker_metadata' => [
+                'paragraph_matches' => [],
+            ],
+        ] : []),
     ], $candidates)], JSON_THROW_ON_ERROR);
 
     exit(0);
