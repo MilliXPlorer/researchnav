@@ -337,6 +337,7 @@ Route::prefix('api')
             Route::get('notifications', [NotificationController::class, 'index']);
             Route::get('notifications/unread-count', [NotificationController::class, 'unreadCount']);
             Route::patch('notifications/{notification}/read', [NotificationController::class, 'read'])->middleware('origin.allowed');
+            Route::delete('notifications', [NotificationController::class, 'destroyAll'])->middleware('origin.allowed');
             Route::delete('notifications/{notification}', [NotificationController::class, 'destroy'])->middleware('origin.allowed');
 
             Route::get('repository/{researchDocument}/download', [PublicRepositoryController::class, 'download'])->name('repository.download')->middleware('throttle:catalog-download');

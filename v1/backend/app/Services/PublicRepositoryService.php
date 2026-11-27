@@ -67,10 +67,17 @@ class PublicRepositoryService
             }
         }
 
+        match ($filters['sort'] ?? 'relevance') {
+            'oldest' => $query->orderBy('research_documents.publication_year'),
+            'id_asc' => $query->orderBy('research_documents.id'),
+            'id_desc' => $query->orderByDesc('research_documents.id'),
+            default => $query->orderByDesc('research_documents.publication_year'),
+        };
+        if (! in_array($filters['sort'] ?? 'relevance', ['id_asc', 'id_desc'], true)) {
+            $query->orderBy('research_documents.title')->orderBy('research_documents.id');
+        }
+
         $results = $query
-            ->orderByDesc('research_documents.publication_year')
-            ->orderBy('research_documents.title')
-            ->orderBy('research_documents.id')
             ->paginate(min((int) ($filters['per_page'] ?? 15), 1000))
             ->appends($filters);
         $results->getCollection()->each(fn (ResearchDocument $research) => $this->setDownloadAvailability($research));

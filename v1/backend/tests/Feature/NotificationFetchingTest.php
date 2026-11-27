@@ -97,7 +97,127 @@ class NotificationFetchingTest extends TestCase
         $this->assertDatabaseMissing('notifications', ['id' => $actorNotification->id]);
         $this->getJson('/api/notifications/unread-count')->assertExactJson(['unread_count' => 0]);
     }
+    public function test_user_can_clear_all_their_own_notifications(): void
+    {
+        $actor = $this->user();
+        $other = $this->user();
 
+        for ($i = 0; $i < 20; $i++) {
+            $this->notify($actor);
+        }
+
+        $actor->notifications()->firstOrFail()->markAsRead();
+
+        $this->notify($other);
+
+        $this->withSession(['user_id' => $actor->id])
+            ->deleteJson('/api/notifications', [], [
+                'Origin' => 'http://localhost:5173',
+            ])
+            ->assertNoContent();
+
+        $this->assertSame(0, $actor->notifications()->count());
+        $this->assertSame(1, $other->notifications()->count());
+
+        $this->getJson('/api/notifications/unread-count')
+            ->assertExactJson(['unread_count' => 0]);
+    }
+    public function test_clear_all_handles_multiple_batches_with_mixed_dates(): void
+    {
+        $actor = $this->user();
+        $other = $this->user();
+
+        for ($i = 0; $i < 250; $i++) {
+            $this->notify($actor);
+        }
+
+        foreach ($actor->notifications()->get() as $index => $notification) {
+            $notification->forceFill([
+                'created_at' => now()->subDays(($index * 17) % 31),
+                'read_at' => $index % 2 === 0 ? now() : null,
+            ])->save();
+        }
+
+        $this->notify($other);
+
+        $this->assertSame(250, $actor->notifications()->count());
+
+        $this->withSession(['user_id' => $actor->id])
+            ->deleteJson('/api/notifications', [], [
+                'Origin' => 'http://localhost:5173',
+            ])->assertNoContent();
+
+        $this->assertSame(0, $actor->notifications()->count());
+        $this->assertSame(1, $other->notifications()->count());
+
+        $this->getJson('/api/notifications/unread-count')
+            ->assertExactJson(['unread_count' => 0]);
+
+        $this->getJson('/api/notifications')
+            ->assertOk()
+            ->assertJsonCount(0, 'data');
+    }
+
+    public function test_admin_cleared_notifications_do_not_reappear(): void
+    {
+        $admin = User::factory()->create([
+            'role' => 'admin',
+            'is_admin' => true,
+            'access_status' => 'active',
+        ]);
+
+        $applicant = User::factory()->create([
+            'role' => 'researcher',
+            'access_status' => 'blocked',
+        ]);
+
+        $accessRequest = \App\Models\AccessRequest::create([
+            'user_id' => $applicant->id,
+            'requested_role' => 'researcher',
+            'status' => 'pending',
+            'requested_at' => now(),
+        ]);
+
+        $this->withSession(['user_id' => $admin->id])
+            ->getJson('/api/notifications/unread-count')
+            ->assertOk()
+            ->assertExactJson(['unread_count' => 1]);
+
+        $this->deleteJson('/api/notifications', [], [
+            'Origin' => 'http://localhost:5173',
+        ])->assertNoContent();
+
+        $this->getJson('/api/notifications/unread-count')
+            ->assertExactJson(['unread_count' => 0]);
+
+        $this->getJson('/api/notifications')
+            ->assertOk()
+            ->assertJsonCount(0, 'data');
+
+        $this->assertDatabaseHas('access_requests', [
+            'id' => $accessRequest->id,
+            'status' => 'pending',
+        ]);
+
+        $newApplicant = User::factory()->create([
+            'role' => 'researcher',
+            'access_status' => 'blocked',
+        ]);
+
+        \App\Models\AccessRequest::create([
+            'user_id' => $newApplicant->id,
+            'requested_role' => 'researcher',
+            'status' => 'pending',
+            'requested_at' => now(),
+        ]);
+
+        $this->getJson('/api/notifications/unread-count')
+            ->assertExactJson(['unread_count' => 1]);
+
+        $this->getJson('/api/notifications')
+            ->assertOk()
+            ->assertJsonCount(1, 'data');
+    }
     private function user(): User
     {
         return User::factory()->create(['role' => 'researcher', 'access_status' => 'active']);

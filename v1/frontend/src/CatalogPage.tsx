@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -79,8 +79,6 @@ export default function CatalogPage({
   onLogout,
   navigate,
   records,
-  loading = false,
-  error = null,
   initialSearch,
 }: {
   onSignIn: () => void;
@@ -100,6 +98,20 @@ export default function CatalogPage({
           (typeof window === "undefined" ? "" : window.location.search),
       ),
   );
+  const updateParam = useCallback((name: string, value: string) => {
+    const next = new URLSearchParams(searchParams);
+    if (value === "all" || !value) next.delete(name);
+    else next.set(name, value);
+    if (name === "year_from" || name === "year_to") next.delete("year");
+    if (name !== "page") next.delete("page");
+    setSearchParams(next);
+    window.history.replaceState(
+      {},
+      "",
+      `/catalog${next.size ? `?${next.toString()}` : ""}`,
+    );
+  }, [searchParams]);
+
   const [query, setQuery] = useState(searchParams.get("q") ?? "");
   const [selectedRecord, setSelectedRecord] = useState<ResearchRecord | null>(
     null,
@@ -120,18 +132,31 @@ export default function CatalogPage({
         .filter((id) => id >= 1 && id <= 17),
     [sdgFilter],
   );
-  const page = Math.max(1, Number(searchParams.get("page") ?? 1) || 1);
+  const positiveInteger = (value: string | null, fallback: number) => {
+    const parsed = Number(value);
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
+  };
+  const page = positiveInteger(searchParams.get("page"), 1);
   const perPage = Math.min(
     100,
-    Math.max(1, Number(searchParams.get("per_page") ?? 10) || 10),
+    positiveInteger(searchParams.get("per_page"), 10),
   );
-  const hasServerFilters =
-    Boolean(yearFrom || yearTo || sdgIds.length) || institute !== "all";
+  const requestedSort = searchParams.get("sort");
+  const similaritySort =
+    requestedSort === "newest" || requestedSort === "oldest"
+      ? requestedSort
+      : "relevance";
+  const sort =
+    !(searchParams.get("q") ?? "").trim() &&
+    (requestedSort === "id_asc" || requestedSort === "id_desc")
+      ? requestedSort
+      : similaritySort;
   const serverFilterKey = JSON.stringify({
     yearFrom,
     yearTo,
     institute,
     sdgIds,
+    sort,
     page,
     perPage,
   });
@@ -145,11 +170,14 @@ export default function CatalogPage({
     serverFiltered?.key === serverFilterKey ? serverFiltered : null;
   const activeQuery = (searchParams.get("q") ?? "").trim();
   const hasActiveSimilarityQuery = activeQuery.length > 0;
+  const hasServerFilters =
+    Boolean(yearFrom || yearTo || sdgIds.length) || institute !== "all";
   // Derived, so the effect never has to write a loading flag.
   const serverFiltersLoading =
-    !hasActiveSimilarityQuery && hasServerFilters && serverFilterState === null;
+    !hasActiveSimilarityQuery && serverFilterState === null;
   const serverFiltersFailed =
-    !hasActiveSimilarityQuery && serverFilterState?.status === "error";
+    !hasActiveSimilarityQuery &&
+    serverFilterState?.status === "error";
 
   useEffect(() => {
     const update = () => setShowBackToTop(window.scrollY > 360);
@@ -159,7 +187,7 @@ export default function CatalogPage({
   }, []);
 
   useEffect(() => {
-    if (!hasServerFilters || hasActiveSimilarityQuery) return;
+    if (hasActiveSimilarityQuery) return;
 
     let active = true;
     const controller = new AbortController();
@@ -170,6 +198,7 @@ export default function CatalogPage({
         sdgIds,
         yearFrom: yearFrom || undefined,
         yearTo: yearTo || undefined,
+        sort,
         page,
         perPage,
       },
@@ -177,13 +206,22 @@ export default function CatalogPage({
       controller.signal,
     )
       .then((filteredResponse) => {
-        if (active)
+        if (active) {
+          const resolvedPage = Math.max(
+            1,
+            Math.min(filteredResponse.meta.current_page, filteredResponse.meta.last_page),
+          );
+          if (resolvedPage !== page) {
+            updateParam("page", String(resolvedPage));
+            return;
+          }
           setServerFiltered({
             key: serverFilterKey,
             status: "ready",
             records: filteredResponse.data,
             meta: filteredResponse.meta,
           });
+        }
       })
       .catch(() => {
         if (active)
@@ -210,12 +248,13 @@ export default function CatalogPage({
     };
   }, [
     hasActiveSimilarityQuery,
-    hasServerFilters,
     institute,
     page,
     perPage,
     sdgIds,
     serverFilterKey,
+    sort,
+    updateParam,
     yearFrom,
     yearTo,
   ]);
@@ -234,7 +273,7 @@ export default function CatalogPage({
     yearTo,
     institute,
     sdgIds,
-    sort: searchParams.get("sort") ?? "relevance",
+    sort,
     request: similarityRequest,
     perPage,
   });
@@ -273,8 +312,7 @@ export default function CatalogPage({
         yearTo: yearTo || undefined,
         institute: institute === "all" ? undefined : institute,
         sdgIds,
-        sort: (searchParams.get("sort") ?? "relevance") as
-          "relevance" | "newest" | "oldest",
+        sort: similaritySort,
         perPage,
       },
       globalThis.fetch,
@@ -282,6 +320,14 @@ export default function CatalogPage({
     )
       .then((response) => {
         if (active) {
+          const resolvedPage = Math.max(
+            1,
+            Math.min(response.meta.current_page, response.meta.last_page),
+          );
+          if (resolvedPage !== page) {
+            updateParam("page", String(resolvedPage));
+            return;
+          }
           setSimilarityProgress({ key: similarityKey, value: 100 });
           setSimilarityResponse({
             key: similarityKey,
@@ -320,9 +366,10 @@ export default function CatalogPage({
     page,
     perPage,
     sdgIds,
-    searchParams,
     similarityRequest,
     similarityKey,
+    similaritySort,
+    updateParam,
     yearFrom,
     yearTo,
   ]);
@@ -358,56 +405,40 @@ export default function CatalogPage({
       )
     ]?.title ?? "Preparing ranked results";
 
+  const canPreviewInitialRecords =
+    !hasActiveSimilarityQuery &&
+    !hasServerFilters &&
+    page === 1 &&
+    sort === "relevance" &&
+    perPage === 10 &&
+    serverFilterState === null &&
+    records.length > 0;
+
   const results = useMemo(() => {
-    // Server-side matching decides which records qualify whenever server filters
-    // are active. Similarity search includes those filters in its
-    // own page request, so no client-side intersection is needed there.
-    const allowedIds = hasServerFilters
-      ? hasActiveSimilarityQuery
-        ? null
-        : new Set(serverFilterState?.records.map((record) => record.id))
-      : null;
-
-    const base = hasActiveSimilarityQuery
+    return hasActiveSimilarityQuery
       ? (similarityRecords ?? [])
-      : hasServerFilters
-        ? (serverFilterState?.records ?? [])
-        : records;
-
-    const filtered = allowedIds
-      ? base.filter((record) => allowedIds.has(record.id))
-      : base;
-
-    // Relevance preserves the backend's exact similarity rank. Date options
-    // deliberately reorder only the already-qualified similarity results.
-    if (hasActiveSimilarityQuery) return filtered;
-    if (searchParams.get("sort") === "newest")
-      return [...filtered].sort((a, b) => b.year - a.year);
-    if (searchParams.get("sort") === "oldest")
-      return [...filtered].sort((a, b) => a.year - b.year);
-    return [...filtered].sort((a, b) => Number(a.id) - Number(b.id));
+      : serverFilterState?.status === "ready"
+        ? serverFilterState.records
+        : canPreviewInitialRecords
+          ? records.slice(0, perPage)
+          : [];
   }, [
     records,
     similarityRecords,
     hasActiveSimilarityQuery,
-    hasServerFilters,
     serverFilterState,
-    searchParams,
+    canPreviewInitialRecords,
+    perPage,
   ]);
 
-  const updateParam = (name: string, value: string) => {
-    const next = new URLSearchParams(searchParams);
-    if (value === "all" || !value) next.delete(name);
-    else next.set(name, value);
-    if (name === "year_from" || name === "year_to") next.delete("year");
-    if (name !== "page") next.delete("page");
-    setSearchParams(next);
-    window.history.replaceState(
-      {},
-      "",
-      `/catalog${next.size ? `?${next.toString()}` : ""}`,
-    );
-  };
+  const resultTotal = hasActiveSimilarityQuery
+    ? isCurrentSimilarityResponse && similarityResponse.status === "success"
+      ? similarityResponse.meta.total
+      : null
+    : serverFilterState?.status === "ready"
+      ? serverFilterState.meta.total
+      : null;
+
 
   const submitSearch = () => {
     const submittedQuery = query.trim();
@@ -527,26 +558,30 @@ export default function CatalogPage({
         <div className="results-summary">
           <p>
             <strong>
-              {similarityLoading || serverFiltersLoading
-                ? "…"
-                : hasActiveSimilarityQuery &&
-                    isCurrentSimilarityResponse &&
-                    similarityResponse.status === "success"
-                  ? similarityResponse.meta.total.toLocaleString()
-                  : serverFilterState?.meta.total ?? records.length}
+              {resultTotal === null
+                ? similarityLoading || serverFiltersLoading
+                  ? "…"
+                  : "—"
+                : resultTotal.toLocaleString()}
             </strong>{" "}
-            {results.length === 1 ? "study" : "studies"} found
+            {resultTotal === 1 ? "study" : "studies"} found
           </p>
           <label className="sort-control">
             <ArrowUpDown aria-hidden="true" />
             <span className="sr-only">Sort studies</span>
             <select
-              value={searchParams.get("sort") ?? "relevance"}
+              value={sort}
               onChange={(event) => updateParam("sort", event.target.value)}
             >
               <option value="relevance">Sort: Relevance</option>
               <option value="newest">Newest first</option>
               <option value="oldest">Oldest first</option>
+              {!hasActiveSimilarityQuery && (
+                <>
+                  <option value="id_asc">ID: Ascending</option>
+                  <option value="id_desc">ID: Descending</option>
+                </>
+              )}
             </select>
           </label>
         </div>
@@ -554,7 +589,7 @@ export default function CatalogPage({
           <section
             className="result-list"
             aria-label="Research results"
-            aria-busy={similarityLoading}
+            aria-busy={similarityLoading || serverFiltersLoading}
           >
             {hasActiveSimilarityQuery && similarityLoading ? (
               <div
@@ -592,26 +627,21 @@ export default function CatalogPage({
                   message={similarityError}
                 />
               </div>
-            ) : serverFiltersLoading ? (
+            ) : serverFiltersLoading && !canPreviewInitialRecords ? (
               <EmptyState
-                title="Applying filters"
+                title={hasServerFilters ? "Applying filters" : "Loading public catalog"}
                 message="Matching authors, keywords, and years in the repository…"
               />
             ) : serverFiltersFailed ? (
               <div role="alert">
                 <EmptyState
-                  title="Filtered search unavailable"
+                  title={hasServerFilters ? "Filtered search unavailable" : "Public catalog unavailable"}
                   message="The repository could not apply these filters. Adjust or clear them and try again."
                 />
               </div>
-            ) : loading ? (
-              <EmptyState
-                title="Loading public catalog"
-                message="Retrieving cataloged public metadata…"
-              />
-            ) : error && records.length === 0 ? (
-              <EmptyState title="Public catalog unavailable" message={error} />
-            ) : !hasActiveSimilarityQuery && records.length === 0 ? (
+            ) : !hasActiveSimilarityQuery &&
+              serverFilterState?.meta.total === 0 &&
+              !hasServerFilters ? (
               <EmptyState
                 title="No public catalog records are available"
                 message="The repository did not return any public records."
@@ -632,7 +662,13 @@ export default function CatalogPage({
               results.map((record, index) => (
                 <article className="result-card" key={record.id}>
                   <div className="result-accession">
-                    <span>{index + 1}</span>
+                    <span>
+                      {((hasActiveSimilarityQuery
+                        ? similarityResponse?.status === "success"
+                          ? similarityResponse.meta.from
+                          : null
+                        : serverFilterState?.meta.from) ?? 1) + index}
+                    </span>
                   </div>
                   <h2>{record.title}</h2>
                   <p className="result-authors">
@@ -696,16 +732,14 @@ export default function CatalogPage({
                   }}
                 />
               )}
-            {!hasActiveSimilarityQuery &&
-              serverFilterState &&
-              serverFilterState.meta.last_page > 1 && (
-                <Pagination
-                  meta={serverFilterState.meta}
-                  noun="studies"
-                  showGoToPage
-                  onPage={(nextPage) => updateParam("page", String(nextPage))}
-                />
-              )}
+            {!hasActiveSimilarityQuery && serverFilterState?.status === "ready" && (
+              <Pagination
+                meta={serverFilterState.meta}
+                noun="studies"
+                showGoToPage
+                onPage={(nextPage) => updateParam("page", String(nextPage))}
+              />
+            )}
           </section>
           {!session && (
             <aside className="catalog-aside">

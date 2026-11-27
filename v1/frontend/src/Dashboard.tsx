@@ -19,6 +19,7 @@ import {
   LibraryBig,
   LayoutDashboard,
   MailCheck,
+  ListCheck,
   ListChecks,
   Menu,
   RefreshCw,
@@ -42,6 +43,7 @@ import {
   decideAccessRequest,
   getRoleDashboard,
   listNotifications,
+  clearAllNotifications,
   markNotificationRead,
   type NotificationResource,
   type RequestableRole,
@@ -736,12 +738,55 @@ export default function Dashboard({
             );
             resumeCountRequests();
           }}
+
+          onClearAll={async () => {
+            const requestScope = dashboardScope;
+            const resumeCountRequests = pauseCountRequests();
+
+            try {
+              await clearAllNotifications();
+
+              if (dashboardScopeRef.current !== requestScope) return;
+
+              replaceUnreadCount(0);
+
+              setNotificationState((current) =>
+                current.scope === requestScope
+                  ? {
+                      ...current,
+                      items: [],
+                      error: "",
+                    }
+                  : current,
+              );
+            } catch (error) {
+              if (
+                dashboardScopeRef.current === requestScope &&
+                error instanceof ApiError &&
+                [401, 403, 419].includes(error.status)
+              )
+                stopPolling();
+
+              setNotificationState((current) =>
+                current.scope === requestScope
+                  ? {
+                      ...current,
+                      error: "Notifications could not be cleared.",
+                    }
+                  : current,
+              );
+              throw error;
+            } finally {
+              resumeCountRequests();
+            }
+          }}
+
           onDelete={async (item) => {
             const requestScope = dashboardScope;
             const resumeCountRequests = pauseCountRequests();
             try {
               await deleteNotification(item.id);
-              if (dashboardScopeRef.current !== requestScope) return;
+              if (dashboardScopeRef.current !== requestScope) return false;
               if (item.read_at === null) markRead([item.id]);
               setNotificationState((current) =>
                 current.scope === requestScope
@@ -772,9 +817,11 @@ export default function Dashboard({
                     }
                   : current,
               );
+              return false;
             } finally {
               resumeCountRequests();
             }
+            return true;
           }}
           onOpen={async (item) => {
             const requestScope = dashboardScope;
@@ -916,6 +963,7 @@ function NotificationsDrawer({
   source,
   onRetry,
   onMarkAll,
+  onClearAll,
   onDelete,
   onOpen,
   onClose,
@@ -926,7 +974,8 @@ function NotificationsDrawer({
   source: "live" | "mock";
   onRetry: () => void;
   onMarkAll: () => Promise<void>;
-  onDelete: (item: NotificationResource) => Promise<void>;
+  onClearAll: () => Promise<void>;
+  onDelete: (item: NotificationResource) => Promise<boolean>;
   onOpen: (item: NotificationResource) => Promise<void>;
   onClose: () => void;
 }) {
@@ -934,18 +983,70 @@ function NotificationsDrawer({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [deleting, setDeleting] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [confirmedDeleteAll, setConfirmedDeleteAll] = useState(false);
+  const [confirmedIds, setConfirmedIds] = useState<string[]>([]);
   const [dialogRef, handleDialogKeyDown] = useDialogFocus<HTMLElement>(onClose);
   const selected = new Set(selectedIds);
+  const allSelected =
+    notifications.length > 0 &&
+    notifications.every((item) => selected.has(item.id));
+  const deleteAll = confirmingDelete ? confirmedDeleteAll : allSelected;
+  const deleteCount = confirmingDelete ? confirmedIds.length : selectedIds.length;
+
+  function openDeleteConfirmation() {
+    setConfirmedDeleteAll(allSelected);
+    setConfirmedIds(
+      notifications.filter((item) => selected.has(item.id)).map((item) => item.id),
+    );
+    setConfirmingDelete(true);
+  }
+  const deleteTitle = deleteAll
+    ? "Delete all notifications?"
+    : deleteCount === 1
+      ? "Delete notification?"
+      : "Delete selected notifications?";
+  const deleteDescription = deleteAll
+    ? "Are you sure you want to delete all notifications? This action cannot be undone."
+    : deleteCount === 1
+      ? "Are you sure you want to delete this notification? This action cannot be undone."
+      : `Are you sure you want to delete these ${deleteCount} notifications? This action cannot be undone.`;
 
   async function deleteSelected() {
-    const items = notifications.filter((item) => selected.has(item.id));
-    if (items.length === 0) return;
+    if (deleting || !confirmingDelete) return;
+    const items = notifications.filter((item) => confirmedIds.includes(item.id));
+    if (!confirmedDeleteAll && items.length === 0) {
+      setSelectedIds([]);
+      setSelecting(false);
+      setConfirmingDelete(false);
+      return;
+    }
     setDeleting(true);
-    await Promise.all(items.map((item) => onDelete(item)));
-    setSelectedIds([]);
-    setSelecting(false);
-    setDeleting(false);
-    setConfirmingDelete(false);
+    try {
+      if (confirmedDeleteAll) {
+        await onClearAll();
+        setSelectedIds([]);
+        setSelecting(false);
+        setConfirmingDelete(false);
+        return;
+      }
+
+      const results = await Promise.all(
+        items.map(async (item) => ({ item, deleted: await onDelete(item) })),
+      );
+      const failedIds = results
+        .filter((result) => !result.deleted)
+        .map((result) => result.item.id);
+      setSelectedIds(failedIds);
+      setConfirmedIds(failedIds);
+      if (failedIds.length === 0) {
+        setSelecting(false);
+        setConfirmingDelete(false);
+      }
+    } catch {
+      // Clear-all failures are reported by the parent and keep the selection.
+    } finally {
+      setDeleting(false);
+    }
   }
 
   return (
@@ -1066,6 +1167,25 @@ function NotificationsDrawer({
                 {selectedIds.length}
               </span>
             )}
+            {selecting && (
+              <button
+                className="notification-selection-all"
+                aria-label={
+                  allSelected
+                    ? "Deselect all notifications"
+                    : "Select all notifications"
+                }
+                title={allSelected ? "Deselect all" : "Select all"}
+                disabled={deleting || state !== "ready"}
+                onClick={() =>
+                  setSelectedIds(
+                    allSelected ? [] : notifications.map((item) => item.id),
+                  )
+                }
+              >
+                <ListCheck aria-hidden="true" />
+              </button>
+            )}
             <button
               className="notification-selection-read"
               aria-label="Mark all notifications as read"
@@ -1097,13 +1217,14 @@ function NotificationsDrawer({
                 <ListChecks aria-hidden="true" />
               )}
             </button>
+
             {selecting && (
               <button
                 className="notification-selection-delete"
                 aria-label="Delete selected notifications"
                 title="Delete selected"
                 disabled={selectedIds.length === 0 || deleting}
-                onClick={() => setConfirmingDelete(true)}
+                onClick={openDeleteConfirmation}
               >
                 <Trash2 aria-hidden="true" />
               </button>
@@ -1113,40 +1234,17 @@ function NotificationsDrawer({
       </aside>
       {confirmingDelete && (
         <Modal
-          label="Delete notifications"
+          label={deleteTitle}
           busy={deleting}
           className="notification-delete-dialog"
           onClose={() => setConfirmingDelete(false)}
         >
           <div className="notification-delete-confirm">
-            <h2>Delete notifications</h2>
-            <p>{selectedIds.length} selected</p>
-            <div className="notification-delete-selection">
-              <ul className="notification-delete-list">
-                {notifications
-                  .filter((item) => selected.has(item.id))
-                  .map((item) => (
-                    <li key={item.id}>
-                      <label>
-                        <input
-                          type="checkbox"
-                          checked
-                          aria-label={`Keep selected: ${item.title || "Notification"}`}
-                          onChange={() => {
-                            const remaining = selectedIds.filter(
-                              (id) => id !== item.id,
-                            );
-                            setSelectedIds(remaining);
-                            if (remaining.length === 0)
-                              setConfirmingDelete(false);
-                          }}
-                        />
-                        <span>{item.title || "Notification"}</span>
-                      </label>
-                    </li>
-                  ))}
-              </ul>
-            </div>
+            <span className="notification-delete-icon" aria-hidden="true">
+              <Trash2 />
+            </span>
+            <h2>{deleteTitle}</h2>
+            <p>{deleteDescription}</p>
             <div className="modal-actions">
               <Button
                 variant="secondary"
@@ -1160,7 +1258,7 @@ function NotificationsDrawer({
                 disabled={deleting}
                 onClick={() => void deleteSelected()}
               >
-                {deleting ? "Deleting…" : "Delete"}
+                {deleting ? "Deleting…" : deleteAll ? "Delete All" : "Delete"}
               </Button>
             </div>
           </div>

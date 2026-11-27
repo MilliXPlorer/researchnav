@@ -11000,7 +11000,13 @@ td strong {
   color: var(--moss);
   background: transparent;
 }
+.notification-selection-all {
+  border: 0;
+  color: var(--moss);
+  background: transparent;
+}
 .notification-selection-read:hover:not(:disabled),
+.notification-selection-all:hover:not(:disabled),
 .notification-selection-cancel:hover {
   background: var(--mist);
 }
@@ -11076,12 +11082,26 @@ td strong {
   transform: scale(1.06);
 }
 .notification-delete-dialog {
-  width: min(380px, 100%);
-  padding: 28px 28px 24px;
+  width: min(390px, calc(100vw - 32px));
+  min-height: 0;
+  padding: 42px 28px 26px;
+  overflow: visible;
   border: 1px solid rgba(21, 71, 50, 0.08);
-  border-radius: 14px;
-  box-shadow: 0 24px 70px rgba(10, 35, 25, 0.2);
+  border-radius: 20px;
+  background: var(--paper);
+  box-shadow: 0 22px 58px rgba(10, 35, 25, 0.18);
   animation: notification-confirm-in 170ms var(--ease-out);
+}
+.notification-delete-dialog .dialog-close {
+  top: 14px;
+  right: 14px;
+  width: 30px;
+  height: 30px;
+  color: var(--slate);
+}
+.notification-delete-dialog .dialog-close svg {
+  width: 16px;
+  height: 16px;
 }
 @keyframes notification-confirm-in {
   from {
@@ -11089,74 +11109,38 @@ td strong {
     transform: translateY(8px) scale(0.98);
   }
 }
+.notification-delete-confirm {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+}
+.notification-delete-icon {
+  width: 60px;
+  height: 60px;
+  margin-bottom: 22px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: #b5412d;
+  background: #faebe7;
+}
+.notification-delete-icon svg {
+  width: 25px;
+  height: 25px;
+}
 .notification-delete-confirm h2 {
-  margin-bottom: 4px;
+  margin: 0;
+  color: var(--canopy);
+  font-family: var(--serif);
   font-size: 22px;
-  line-height: 1.15;
+  line-height: 1.25;
 }
 .notification-delete-confirm > p {
-  margin: 0;
+  max-width: 310px;
+  margin: 14px 0 0;
   color: var(--slate);
-  font-size: 11px;
-  line-height: 1.55;
-}
-.notification-delete-selection {
-  margin-top: 16px;
-  padding: 8px 0;
-  border-top: 1px solid var(--mist-deep);
-  border-bottom: 1px solid var(--mist-deep);
-}
-.notification-delete-list {
-  max-height: 150px;
-  margin: 0;
-  padding: 0;
-  overflow-y: auto;
-  list-style: none;
-}
-.notification-delete-list li {
-  padding: 5px 2px;
-  overflow: hidden;
-  color: var(--canopy);
-  font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.notification-delete-list label {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  cursor: pointer;
-}
-.notification-delete-list input {
-  appearance: none;
-  width: 15px;
-  height: 15px;
-  margin: 0;
-  border: 1px solid #a9bcb0;
-  border-radius: 4px;
-  flex: 0 0 auto;
-  display: grid;
-  place-content: center;
-  background: var(--paper);
-}
-.notification-delete-list input::before {
-  width: 7px;
-  height: 4px;
-  border: solid white;
-  border-width: 0 0 1.5px 1.5px;
-  content: "";
-  transform: rotate(-45deg) scale(0);
-}
-.notification-delete-list input:checked {
-  border-color: var(--moss);
-  background: var(--moss);
-}
-.notification-delete-list input:checked::before {
-  transform: rotate(-45deg) scale(1);
-}
-.notification-delete-list input:focus-visible {
-  outline: 2px solid rgba(46, 111, 78, 0.24);
-  outline-offset: 2px;
+  font-size: 12px;
+  line-height: 1.65;
 }
 @media (prefers-reduced-motion: reduce) {
   .notification-selection-bar,
@@ -11171,23 +11155,57 @@ td strong {
     transition: none;
   }
 }
-.notification-delete-list label span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 .notification-delete-confirm .modal-actions {
-  justify-content: flex-end;
-  margin-top: 18px;
+  width: 100%;
+  margin-top: 24px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
 }
 .notification-delete-confirm .button {
-  min-width: 70px;
-  min-height: 34px;
-  padding: 8px 14px;
-  border-radius: 7px;
-  font-size: 10px;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 10px 14px;
+  border-radius: 9px;
+  justify-content: center;
+  font-size: 11px;
+  transition:
+    border-color 140ms var(--ease-out),
+    background-color 140ms var(--ease-out),
+    transform 140ms var(--ease-out),
+    box-shadow 140ms var(--ease-out);
+}
+.notification-delete-confirm .button-secondary {
+  border-color: var(--mist-deep);
+  color: var(--canopy);
+  background: var(--paper);
+}
+.notification-delete-confirm .button-secondary:hover:not(:disabled) {
+  border-color: var(--fern);
+  background: var(--mist);
 }
 .notification-delete-confirm .button-rust {
   background: #a84431;
+}
+.notification-delete-confirm .button-rust:hover:not(:disabled) {
+  background: #963a29;
+}
+.notification-delete-confirm .button:active:not(:disabled) {
+  transform: translateY(1px);
+}
+.notification-delete-confirm .button:focus-visible {
+  outline: 2px solid rgba(46, 111, 78, 0.34);
+  outline-offset: 2px;
+}
+@media (max-width: 420px) {
+  .notification-delete-dialog {
+    padding: 40px 20px 22px;
+    border-radius: 16px;
+  }
+  .notification-delete-confirm .modal-actions {
+    gap: 9px;
+  }
 }
 .notification-item:hover {
   background: var(--mist);

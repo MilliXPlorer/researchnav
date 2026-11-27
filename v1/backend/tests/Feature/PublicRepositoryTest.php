@@ -208,6 +208,30 @@ class PublicRepositoryTest extends TestCase
             ->assertJsonPath('meta.current_page', 2);
     }
 
+    public function test_index_sorts_numeric_ids_before_paginating(): void
+    {
+        $documents = collect(range(1, 12))->map(fn (int $index) => $this->document([
+            'title' => 'Study '.$index,
+            'publication_year' => 2025,
+        ]));
+
+        $ascending = $this->getJson('/api/repository?sort=id_asc&per_page=10&page=2')
+            ->assertOk()
+            ->assertJsonPath('meta.current_page', 2)
+            ->assertJsonPath('meta.per_page', 10)
+            ->assertJsonPath('meta.total', 12);
+        $this->assertSame(
+            $documents->pluck('id')->sort()->values()->slice(10)->values()->all(),
+            collect($ascending->json('data'))->pluck('id')->all(),
+        );
+
+        $descending = $this->getJson('/api/repository?sort=id_desc&per_page=10&page=1')->assertOk();
+        $this->assertSame(
+            $documents->pluck('id')->sortDesc()->values()->take(10)->all(),
+            collect($descending->json('data'))->pluck('id')->all(),
+        );
+    }
+
     public function test_show_returns_public_metadata_without_internal_identity_or_import_fields(): void
     {
         $document = $this->document([
@@ -306,6 +330,7 @@ class PublicRepositoryTest extends TestCase
             '/api/repository?publication_year=2156',
             '/api/repository?category_id=999999',
             '/api/repository?q='.str_repeat('x', 201),
+            '/api/repository?sort=unsupported',
         ] as $path) {
             $response = $this->getJson($path);
             $path === '/api/repository?category_id=999999'

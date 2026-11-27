@@ -107,7 +107,30 @@ function renderCatalog(
   );
 }
 
-beforeEach(() => window.history.replaceState({}, "", "/catalog"));
+beforeEach(() => {
+  window.history.replaceState({}, "", "/catalog");
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          data: [],
+          links: { first: null, last: null, prev: null, next: null },
+          meta: {
+            current_page: 1,
+            from: null,
+            last_page: 1,
+            links: [],
+            path: "/api/repository",
+            per_page: 10,
+            to: null,
+            total: 0,
+          },
+        }),
+      ),
+    ),
+  );
+});
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -115,6 +138,10 @@ afterEach(() => {
 
 describe("CatalogPage public similarity search", () => {
   it("shows a back-to-top control after scrolling", () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>(() => undefined)),
+    );
     const scrollTo = vi.fn();
     vi.stubGlobal("scrollTo", scrollTo);
     Object.defineProperty(window, "scrollY", {
@@ -130,7 +157,11 @@ describe("CatalogPage public similarity search", () => {
     Object.defineProperty(window, "scrollY", { value: 0, configurable: true });
   });
 
-  it("keeps loaded studies visible when a later catalog page fails", () => {
+  it("keeps initial preview studies visible while the catalog request is pending", () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>(() => undefined)),
+    );
     render(
       <CatalogPage
         onSignIn={vi.fn()}
@@ -148,6 +179,10 @@ describe("CatalogPage public similarity search", () => {
   });
 
   it("shows the manuscript sign-in card only to unauthenticated users", () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>(() => undefined)),
+    );
     const { unmount } = renderCatalog(undefined, null);
 
     expect(
@@ -198,7 +233,12 @@ describe("CatalogPage public similarity search", () => {
   it("keeps anonymous visitors on the catalog and shows sign-in guidance", () => {
     const onSignIn = vi.fn();
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
-    const fetchMock = vi.fn();
+    const fetchMock = vi.fn((input: string | URL | Request) => {
+      if (String(input).startsWith("/api/repository?")) {
+        return new Promise<Response>(() => undefined);
+      }
+      return Promise.reject(new Error("Unexpected request"));
+    });
     vi.stubGlobal("fetch", fetchMock);
     render(
       <CatalogPage
@@ -216,7 +256,7 @@ describe("CatalogPage public similarity search", () => {
       "To view or download research files, please sign in to your ResearchNAV account.",
     );
     expect(open).not.toHaveBeenCalled();
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     fireEvent.click(within(dialog).getByRole("button", { name: "Sign In" }));
     expect(onSignIn).toHaveBeenCalledOnce();
   });
@@ -228,7 +268,11 @@ describe("CatalogPage public similarity search", () => {
   ])("shows a friendly %s file access error", async (status, heading) => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => new Response(null, { status })),
+      vi.fn(async (input: string | URL | Request) =>
+        String(input).startsWith("/api/repository?")
+          ? new Promise<Response>(() => undefined)
+          : new Response(null, { status }),
+      ),
     );
     render(
       <CatalogPage
@@ -247,6 +291,10 @@ describe("CatalogPage public similarity search", () => {
   });
 
   it("shows final manuscript unavailable in metadata for authenticated users without a final manuscript", () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>(() => undefined)),
+    );
     renderCatalog(undefined, authenticatedSession);
 
     fireEvent.click(screen.getByRole("button", { name: /View full metadata/ }));
@@ -261,7 +309,27 @@ describe("CatalogPage public similarity search", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("reports a failed catalog request without fabricating a total", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(null, { status: 503 })),
+    );
+
+    renderCatalog("?page=2");
+
+    expect(
+      await screen.findByRole("heading", { name: "Public catalog unavailable" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(fallbackRecord.title)).not.toBeInTheDocument();
+    expect(document.querySelector(".results-summary p"))
+      .not.toHaveTextContent("0 studies found");
+  });
+
   it("places the search tip directly below the filters", () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>(() => undefined)),
+    );
     const { container } = renderCatalog();
     const toolbar = container.querySelector(".catalog-toolbar");
 
@@ -270,6 +338,10 @@ describe("CatalogPage public similarity search", () => {
   });
 
   it("shows year range, SDG, and institute metadata filters", () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>(() => undefined)),
+    );
     renderCatalog();
 
     expect(
@@ -417,26 +489,185 @@ describe("CatalogPage public similarity search", () => {
     );
   });
 
-  it("orders the normal catalog by Study ID while displaying sequence numbers", () => {
-    renderCatalog("", null, [
-      { ...fallbackRecord, id: "9", title: "Ninth study" },
-      { ...fallbackRecord, id: "2", title: "Second study" },
-      { ...fallbackRecord, id: "5", title: "Fifth study" },
-    ]);
+  it("loads the initial unfiltered page with backend paginator metadata", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          data: [resource(1, "First server page")],
+          links: { first: null, last: null, prev: null, next: null },
+          meta: {
+            current_page: 1,
+            from: 1,
+            last_page: 51,
+            links: [],
+            path: "/api/repository",
+            per_page: 10,
+            to: 10,
+            total: 509,
+          },
+        }),
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
 
-    const resultTitles = screen
-      .getAllByRole("heading", { level: 2 })
-      .map((heading) => heading.textContent);
-    expect(resultTitles).toEqual([
-      "Second study",
-      "Fifth study",
-      "Ninth study",
-    ]);
+    renderCatalog();
+
+    expect(await screen.findByText("First server page")).toBeInTheDocument();
+    expect(screen.getByText("509")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Page 51" })).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Go to page" })).toHaveAttribute(
+      "placeholder",
+      "1–51",
+    );
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/repository?sort=relevance&per_page=10&page=1",
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+  });
+
+  it("requests numeric ID sorting from the backend and resets the page", async () => {
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input), "http://localhost");
+      const page = Number(url.searchParams.get("page") ?? 1);
+      return new Response(
+        JSON.stringify({
+          data: [resource(9, "Server-sorted study")],
+          links: { first: null, last: null, prev: null, next: null },
+          meta: {
+            current_page: page,
+            from: page === 2 ? 11 : 1,
+            last_page: 2,
+            links: [],
+            path: "/api/repository",
+            per_page: 10,
+            to: page === 2 ? 11 : 10,
+            total: 11,
+          },
+        }),
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderCatalog("?page=2");
+    await screen.findByText("Server-sorted study");
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/repository?sort=relevance&per_page=10&page=2",
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Sort studies" }), {
+      target: { value: "id_desc" },
+    });
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenLastCalledWith(
+        "/api/repository?sort=id_desc&per_page=10&page=1",
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      ),
+    );
+    expect(new URLSearchParams(window.location.search).has("page")).toBe(false);
+  });
+
+
+  it.each(["0", "-3", "1.5", "invalid", "9007199254740992"])(
+    "uses page one for invalid page value %s",
+    async (invalidPage) => {
+      const fetchMock = vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            data: [resource(1, "Valid first page")],
+            links: { next: null },
+            meta: {
+              current_page: 1,
+              from: 1,
+              last_page: 1,
+              per_page: 10,
+              to: 1,
+              total: 1,
+            },
+          }),
+        ),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      renderCatalog(`?page=${invalidPage}`);
+
+      await screen.findByText("Valid first page");
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/repository?sort=relevance&per_page=10&page=1",
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      );
+      expect(document.querySelector(".results-summary p"))
+        .toHaveTextContent("1 study found");
+    },
+  );
+
+  it("corrects an out-of-range catalog page to the last available page", async () => {
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input), "http://localhost");
+      const page = Number(url.searchParams.get("page") ?? 1);
+      return new Response(
+        JSON.stringify({
+          data: page === 2 ? [resource(11, "Last available study")] : [],
+          links: { next: null },
+          meta: {
+            current_page: page,
+            from: page === 2 ? 11 : null,
+            last_page: 2,
+            per_page: 10,
+            to: page === 2 ? 11 : null,
+            total: 11,
+          },
+        }),
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderCatalog("?page=99");
+
+    await screen.findByText("Last available study");
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/repository?sort=relevance&per_page=10&page=99",
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/repository?sort=relevance&per_page=10&page=2",
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    expect(new URLSearchParams(window.location.search).get("page")).toBe("2");
+    expect(document.querySelector(".results-summary p"))
+      .toHaveTextContent("11 studies found");
+  });
+
+  it("continues card numbering from the current page offset", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            data: [resource(11, "Eleventh result"), resource(12, "Twelfth result")],
+            links: { first: null, last: null, prev: null, next: null },
+            meta: {
+              current_page: 2,
+              from: 11,
+              last_page: 51,
+              links: [],
+              path: "/api/repository",
+              per_page: 10,
+              to: 20,
+              total: 509,
+            },
+          }),
+        ),
+      ),
+    );
+
+    renderCatalog("?page=2");
+    await screen.findByText("Eleventh result");
+
     expect(
       Array.from(
         document.querySelectorAll(".result-accession > span:first-child"),
-      ).map((item) => item.textContent),
-    ).toEqual(["1", "2", "3"]);
+      ).map((item) => item.textContent?.trim()),
+    ).toEqual(["11", "12"]);
   });
 
   it("allows similarity results to be sorted by publication year", async () => {
@@ -797,16 +1028,16 @@ describe("CatalogPage public similarity search", () => {
     expect(screen.getByText("0.00%")).toBeInTheDocument();
   });
 
-  it("does not calculate a score until search is submitted", () => {
-    const fetchMock = vi.fn();
+  it("does not calculate a score until search is submitted", async () => {
+    const fetchMock = vi.fn(() => new Promise<Response>(() => undefined));
     vi.stubGlobal("fetch", fetchMock);
     renderCatalog();
 
     fireEvent.change(screen.getByLabelText("Search the repository"), {
       target: { value: "typed but not submitted" },
     });
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(screen.getByText("Search to calculate")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText("Search to calculate")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /View full metadata/ }));
     expect(
       within(screen.getByRole("dialog")).getByText("Search to calculate"),

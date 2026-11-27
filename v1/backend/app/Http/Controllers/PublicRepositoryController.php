@@ -38,6 +38,7 @@ class PublicRepositoryController extends Controller
             'year' => ['nullable', 'integer', 'between:1901,2155'],
             'year_from' => ['nullable', 'integer', 'between:1901,2155'],
             'year_to' => ['nullable', 'integer', 'between:1901,2155'],
+            'sort' => ['nullable', 'string', 'in:relevance,newest,oldest,id_asc,id_desc'],
             'per_page' => ['nullable', 'integer', 'between:1,1000'],
         ]);
         if (isset($filters['year_from'], $filters['year_to']) && $filters['year_from'] > $filters['year_to']) {

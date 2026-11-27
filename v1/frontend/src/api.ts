@@ -1444,6 +1444,12 @@ export async function deleteNotification(id: string): Promise<void> {
   });
 }
 
+export async function clearAllNotifications(): Promise<void> {
+  await apiRequest<void>("/api/notifications", {
+    method: "DELETE",
+  });
+}
+
 export async function provisionAccount(
   endpoint:
     | "/api/admin/accounts"
@@ -2037,6 +2043,7 @@ export type PublicResearchFilters = {
   year?: string | number;
   yearFrom?: string | number;
   yearTo?: string | number;
+  sort?: "relevance" | "newest" | "oldest" | "id_asc" | "id_desc";
   perPage?: number;
   page?: number;
 };
@@ -2061,6 +2068,7 @@ export async function searchPublicResearch(
   append("year", filters.year);
   append("year_from", filters.yearFrom);
   append("year_to", filters.yearTo);
+  append("sort", filters.sort);
   params.set("per_page", String(filters.perPage ?? 50));
   params.set("page", String(filters.page ?? 1));
   const response = await apiRequest<{
